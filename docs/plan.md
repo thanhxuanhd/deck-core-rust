@@ -112,4 +112,8 @@ Each task should be one pull request.
   - U1: picker on the left. Repeated names get " (2)", " (3)".
   - U2: offers only modes reachable through settings the backend can change; unavailable settings are hidden; unofficial ones are marked.
   - U3: modal Keep / Revert with a countdown; the picker is locked while it is open.
-- Next, needs hardware: M1-M5 (Mac), then U4-U5. W1 (Windows) and L0/L1 (Linux) can start in parallel.
+- [x] W1: `deck-platform-windows`, read-only. Checked on real hardware (Windows 11 build 26320, ASUS PA279 4K + ARZOPA portable rotated 90°), cross-built from WSL with cargo-zigbuild: names, main display, rotation and modes agree with what Windows reports.
+  - ID: the monitor device path (EDID vendor/product + connector UID).
+  - Modes: deepest colour depth only, de-duplicated, rotated to match the desktop; GDI's rounded-down rates (59, 119) are restored to 59.94, 119.88 Hz. This is a heuristic; W2 can read exact rates for the current mode from DisplayConfig.
+  - Not yet: physical size (needs EDID), so no PPI line; `deck-app` still uses the mock.
+- Next: M1-M5 need a Mac (then U4-U5). W2 (set resolution, refresh, rotation with safe apply) can be done and tested here. L0 needs a decision.

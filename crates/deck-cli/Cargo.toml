@@ -10,3 +10,6 @@ deck-platform = { path = "../deck-platform" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 deck-platform-macos = { path = "../deck-platform-macos" }
+
+[target.'cfg(windows)'.dependencies]
+deck-platform-windows = { path = "../deck-platform-windows" }

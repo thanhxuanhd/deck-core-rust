@@ -25,10 +25,10 @@ crates/
   deck-core/              display model, validation, profiles, revert logic; no OS calls
   deck-platform/          DisplayBackend trait
   deck-platform-macos/    Core Graphics / ColorSync
-  deck-platform-windows/  windows crate (planned)
+  deck-platform-windows/  windows crate (DisplayConfig, GDI)
   deck-platform-linux/    x11rb, zbus, wayland-client, colord (planned)
   deck-cli/               list / modes now, set later
-  deck-app/               display picker and settings window (planned)
+  deck-app/               display picker and settings window (egui)
 ```
 
 Design rules:

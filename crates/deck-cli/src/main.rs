@@ -8,10 +8,15 @@ fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
     Ok(Box::new(deck_platform_macos::MacBackend))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
+    Ok(Box::new(deck_platform_windows::WindowsBackend))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
     Err(Error(
-        "only macOS is supported so far; use --mock for fake displays".into(),
+        "only macOS and Windows are supported so far; use --mock for fake displays".into(),
     ))
 }
 

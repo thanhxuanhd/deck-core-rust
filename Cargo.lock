@@ -725,6 +725,7 @@ dependencies = [
  "deck-core",
  "deck-platform",
  "deck-platform-macos",
+ "deck-platform-windows",
 ]
 
 [[package]]
@@ -744,6 +745,15 @@ version = "0.1.0"
 dependencies = [
  "deck-core",
  "deck-platform",
+]
+
+[[package]]
+name = "deck-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "deck-core",
+ "deck-platform",
+ "windows",
 ]
 
 [[package]]
