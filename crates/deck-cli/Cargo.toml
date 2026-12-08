@@ -1,0 +1,12 @@
+[package]
+name = "deck-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+deck-platform = { path = "../deck-platform" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+deck-platform-macos = { path = "../deck-platform-macos" }

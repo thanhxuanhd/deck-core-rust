@@ -1,0 +1,105 @@
+# deck-core-rust implementation plan
+
+Based on [ADR-0001](adr/0001-cross-platform-architecture.md). Written 2026-12-08.
+
+## Approach: agree the contract first, then work in parallel
+
+| Option | Strength | Weakness |
+|---|---|---|
+| A. Finish macOS end to end, then other OSes | Simple, early demo | Others wait; the model may not fit Windows or Linux |
+| **B. Shared model, trait and mock backend first (chosen)** | UI and backends progress in parallel, testable without monitors | A few days before visible features; the contract may still change |
+
+To limit B's weakness, do the read-only Windows and Linux listing (W1, L1) early.
+
+Size: **S** up to half a day, **M** 1-2 days, **L** 3-5 days. These are rough guesses.
+Each task should be one pull request.
+
+## Phase 0: Foundation
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| F1 | Run `list` and `modes` on a real Mac; fix what breaks | S | - | Output matches System Settings |
+| F2 | Git repository and CI on macOS, Windows, Linux (fmt, clippy, test) | S | - | All three are green |
+
+## Phase 1: Contract (blocks the parallel tracks)
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| C1 | Stable `DisplayId` (not just the OS number) | S | F1 | Type used by model and trait |
+| C2 | `Capabilities`: supported / unofficial / unavailable per setting | S | C1 | Unit tests |
+| C3 | `Change` and `Configuration` types with validation | M | C2 | Invalid modes are rejected in tests |
+| C4 | Extend `DisplayBackend`: capabilities, snapshot, apply | S | C3 | macOS crate still builds |
+| C5 | `MockBackend` with two fake displays | S | C4 | CLI runs against it on any OS |
+| C6 | Safe apply: apply, confirm, revert after 15 s | M | C5 | Tests cover keep, reject, timeout, failure |
+
+## Track A: macOS
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| M1 | Friendly names (NSScreen `localizedName`) | S | F1 | Names match System Settings |
+| M2 | Stable ID from the display UUID | S | C1 | Same ID after reconnect and reboot |
+| M3 | Clean mode list: remove duplicates and unusable modes | S | F1 | No repeated lines |
+| M4 | Set resolution and refresh rate | M | C4 | Change applies and restores |
+| M5 | `deck-cli set` with safe apply | S | C6, M4 | Unanswered prompt restores the old mode |
+| M6 | Spike: rotation (private API) | M | M4 | Written go / no-go |
+| M7 | Spike: color profile (ColorSync) | M | M2 | List and switch profiles on one display |
+
+## Track B: App UI (egui, built on the mock)
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| U1 | `deck-app` window with display picker | M | C5 | Select a display by name |
+| U2 | Resolution, refresh rate and scale controls | M | U1 | Only supported options appear |
+| U3 | Keep / Revert dialog with countdown | S | U2, C6 | Timeout reverts |
+| U4 | Connect the macOS backend | S | U3, M1, M4 | Real change from the window |
+| U5 | Errors, display plug / unplug refresh | M | U4 | Unplugging does not crash |
+
+## Track C: Windows
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| W1 | List displays, names, modes | M | C4 | Matches Windows Settings |
+| W2 | Resolution, refresh rate, rotation | M | W1, C6 | Safe apply works |
+| W3 | Spike: scale (undocumented parameters) | M | W1 | Go / no-go and tested Windows builds |
+| W4 | Color profile | M | W1 | List and switch |
+
+## Track D: Linux (one desktop first)
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| L0 | Choose the first desktop (GNOME Wayland is assumed below) | S | - | Decision recorded |
+| L1 | List displays and modes over Mutter D-Bus | M | C4, L0 | Matches GNOME Settings |
+| L2 | Resolution, refresh rate, scale, rotation | L | L1, C6 | Safe apply works |
+| L3 | Color profile through colord | M | L1 | List and switch |
+| L4 | Next backend: X11 or KDE | L | L2 | Same checks pass |
+
+## Phase 2: Release
+
+| ID | Task | Size | Needs | Done when |
+|---|---|---|---|---|
+| R1 | Saved profiles | M | U4 | Save and restore a layout |
+| R2 | Tray menu | M | R1 | Switch profile from the tray |
+| R3 | macOS signing, notarization, DMG | M | U5 | Installs on a clean Mac |
+| R4 | Windows and Linux packages | M | W2, L2 | Installs on clean machines |
+
+## Milestones
+
+| Milestone | Tasks | Result |
+|---|---|---|
+| 1. Trustworthy listing | F1, F2, M1, M3 | Correct names and modes on macOS |
+| 2. Safe change from CLI | C1-C6, M2, M4, M5 | Resolution changes with auto-revert |
+| 3. macOS app | U1-U5 | Usable window |
+| 4. Windows and Linux | W1, W2, L0-L2 | Core settings on three OSes |
+| 5. Release | M6, M7, W3, W4, L3, R1-R4 | Installable v1 (spike results decide extras) |
+
+## Working in parallel
+
+- One developer: F, then C, M1-M5, U, W, L, R.
+- Two or three: after C5, split into macOS, UI, and Windows or Linux.
+- F2 and L0 can start right away alongside F1; M1 and M3 follow F1.
+- Each backend owner needs real hardware; CI cannot test monitor changes.
+
+## Status (2026-12-08)
+
+- [ ] F1: waiting for a run on a real Mac.
+- [ ] F2: workflow written (`.github/workflows/ci.yml`); Git setup, first push and a green run are still needed.

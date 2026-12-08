@@ -1,0 +1,31 @@
+# Rust build output
+/target/
+**/target/
+
+# rustfmt backups
+**/*.rs.bk
+
+# Windows debug symbols
+*.pdb
+
+# Profiling data
+*.profraw
+*.profdata
+
+# Local environment and logs
+.env
+.env.*
+*.log
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Cargo.lock is intentionally committed: this is an application.
