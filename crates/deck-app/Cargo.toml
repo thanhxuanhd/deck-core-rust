@@ -1,0 +1,13 @@
+[package]
+name = "deck-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+deck-platform = { path = "../deck-platform" }
+eframe = "0.38"
+
+[dev-dependencies]
+egui_kittest = "0.38"

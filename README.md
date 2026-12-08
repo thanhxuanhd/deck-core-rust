@@ -10,5 +10,6 @@ against a mock backend on any OS.
 cargo run -p deck-cli -- list           # displays and current mode
 cargo run -p deck-cli -- modes          # plus every available mode
 cargo run -p deck-cli -- --mock list    # two fake displays, any OS
+cargo run -p deck-app                   # settings window (mock backend for now)
 cargo test
 ```

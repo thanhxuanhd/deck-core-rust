@@ -83,6 +83,20 @@ impl MockBackend {
         }
     }
 
+    /// Gives every display the same name, as with two identical monitors.
+    pub fn rename_all(&mut self, name: &str) {
+        for display in &mut self.displays {
+            display.name = name.into();
+        }
+    }
+
+    /// Sets one setting's support on every display.
+    pub fn set_support(&mut self, setting: Setting, support: Support) {
+        for caps in &mut self.caps {
+            caps.set(setting, support);
+        }
+    }
+
     fn index(&self, id: &DisplayId) -> Result<usize, Error> {
         self.displays
             .iter()

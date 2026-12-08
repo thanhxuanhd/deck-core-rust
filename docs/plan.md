@@ -108,3 +108,8 @@ Each task should be one pull request.
   - C4 macOS reports no capabilities and `apply` returns an error until M4.
   - C5 `deck-cli --mock`.
   - C6 `PendingApply` (start / poll / keep / revert) for the UI, `apply_with_confirm` for the CLI. A failed apply restores the snapshot before it returns.
+- [x] U1-U3: `deck-app` (egui 0.38) on the mock backend. Logic in `model.rs`, unit-tested; `ui.rs` tested headlessly with `egui_kittest`, which also checks accessibility. Launched under WSLg; not yet tried on macOS or Windows.
+  - U1: picker on the left. Repeated names get " (2)", " (3)".
+  - U2: offers only modes reachable through settings the backend can change; unavailable settings are hidden; unofficial ones are marked.
+  - U3: modal Keep / Revert with a countdown; the picker is locked while it is open.
+- Next, needs hardware: M1-M5 (Mac), then U4-U5. W1 (Windows) and L0/L1 (Linux) can start in parallel.
