@@ -1,0 +1,177 @@
+//! A fake backend with two displays, for tests and for running on any OS (C5).
+
+use deck_core::{
+    Capabilities, Configuration, Display, DisplayId, Mode, Rotation, Setting, Support,
+};
+
+use crate::{DisplayBackend, Error};
+
+#[derive(Debug, Clone)]
+pub struct MockBackend {
+    displays: Vec<Display>,
+    caps: Vec<Capabilities>,
+    /// How many upcoming `apply` calls fail. A failing call changes the first
+    /// display it touches and then errors, like a partly applied configuration.
+    pub fail_applies: usize,
+    /// Every configuration passed to `apply`, in order.
+    pub applied: Vec<Configuration>,
+}
+
+fn mode(width: usize, height: usize, scale: usize, hz: f64) -> Mode {
+    Mode {
+        width,
+        height,
+        pixel_width: width * scale,
+        pixel_height: height * scale,
+        refresh_hz: hz,
+    }
+}
+
+impl Default for MockBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MockBackend {
+    pub fn new() -> Self {
+        let laptop = Display {
+            id: DisplayId::new("mock", "builtin"),
+            name: "Mock Built-in Retina".into(),
+            is_main: true,
+            rotation: Rotation::Deg0,
+            size_mm: Some((302.0, 196.0)),
+            current: Some(mode(1512, 982, 2, 120.0)),
+            modes: vec![
+                mode(1512, 982, 2, 120.0),
+                mode(1512, 982, 2, 60.0),
+                mode(1352, 878, 2, 120.0),
+                mode(1800, 1169, 2, 120.0),
+                mode(3024, 1964, 1, 120.0),
+            ],
+        };
+        let monitor = Display {
+            id: DisplayId::new("mock", "external-4k"),
+            name: "Mock 27\" 4K".into(),
+            is_main: false,
+            rotation: Rotation::Deg0,
+            size_mm: Some((597.7, 336.2)),
+            current: Some(mode(2560, 1440, 1, 60.0)),
+            modes: vec![
+                mode(3840, 2160, 1, 60.0),
+                mode(3840, 2160, 1, 30.0),
+                mode(2560, 1440, 1, 60.0),
+                mode(1920, 1080, 2, 60.0),
+                mode(1920, 1080, 1, 60.0),
+            ],
+        };
+
+        let mut laptop_caps = Capabilities::default();
+        laptop_caps
+            .set(Setting::Resolution, Support::Supported)
+            .set(Setting::RefreshRate, Support::Supported)
+            .set(Setting::Scale, Support::Supported)
+            .set(Setting::ColorProfile, Support::Supported);
+        let mut monitor_caps = laptop_caps;
+        monitor_caps.set(Setting::Rotation, Support::Unofficial);
+
+        Self {
+            displays: vec![laptop, monitor],
+            caps: vec![laptop_caps, monitor_caps],
+            fail_applies: 0,
+            applied: Vec::new(),
+        }
+    }
+
+    fn index(&self, id: &DisplayId) -> Result<usize, Error> {
+        self.displays
+            .iter()
+            .position(|d| &d.id == id)
+            .ok_or_else(|| Error(format!("unknown display {id}")))
+    }
+}
+
+impl DisplayBackend for MockBackend {
+    fn displays(&self) -> Result<Vec<Display>, Error> {
+        Ok(self.displays.clone())
+    }
+
+    fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, Error> {
+        Ok(self.caps[self.index(id)?])
+    }
+
+    fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
+        self.applied.push(config.clone());
+        config.validate(&self.displays)?;
+        let fail = self.fail_applies > 0;
+        self.fail_applies = self.fail_applies.saturating_sub(1);
+        for entry in &config.displays {
+            let index = self.index(&entry.id)?;
+            let display = &mut self.displays[index];
+            display.current = Some(entry.mode);
+            display.rotation = entry.rotation;
+            if fail {
+                return Err(Error(format!("mock failure after changing {}", entry.id)));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deck_core::Change;
+
+    #[test]
+    fn has_two_displays_with_valid_current_modes() {
+        let backend = MockBackend::new();
+        let displays = backend.displays().unwrap();
+        assert_eq!(displays.len(), 2);
+        backend.snapshot().unwrap().validate(&displays).unwrap();
+    }
+
+    #[test]
+    fn apply_changes_state() {
+        let mut backend = MockBackend::new();
+        let displays = backend.displays().unwrap();
+        let monitor = &displays[1];
+        let target = monitor.modes[0];
+        let next = backend
+            .snapshot()
+            .unwrap()
+            .with_change(
+                &Change {
+                    id: monitor.id.clone(),
+                    mode: Some(target),
+                    rotation: Some(Rotation::Deg90),
+                },
+                monitor,
+                &backend.capabilities(&monitor.id).unwrap(),
+            )
+            .unwrap();
+        backend.apply(&next).unwrap();
+        let after = &backend.displays().unwrap()[1];
+        assert_eq!(after.current, Some(target));
+        assert_eq!(after.rotation, Rotation::Deg90);
+    }
+
+    #[test]
+    fn apply_rejects_invalid_config() {
+        let mut backend = MockBackend::new();
+        let mut config = backend.snapshot().unwrap();
+        config.displays[0].mode = mode(9999, 9999, 1, 1.0);
+        assert!(backend.apply(&config).is_err());
+        assert_eq!(
+            backend.snapshot().unwrap(),
+            MockBackend::new().snapshot().unwrap()
+        );
+    }
+
+    #[test]
+    fn unknown_id_has_no_capabilities() {
+        assert!(MockBackend::new()
+            .capabilities(&DisplayId::new("mock", "nope"))
+            .is_err());
+    }
+}

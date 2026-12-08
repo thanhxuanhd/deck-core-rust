@@ -103,3 +103,8 @@ Each task should be one pull request.
 
 - [ ] F1: waiting for a run on a real Mac.
 - [ ] F2: workflow written (`.github/workflows/ci.yml`); Git setup, first push and a green run are still needed.
+- [x] C1-C6: implemented and unit-tested on Linux; the macOS crate passes `cargo clippy --target aarch64-apple-darwin` but has not run on a Mac.
+  - C1 `DisplayId` is opaque (`backend:key`). macOS uses an interim `macos-cg:<number>` until M2.
+  - C4 macOS reports no capabilities and `apply` returns an error until M4.
+  - C5 `deck-cli --mock`.
+  - C6 `PendingApply` (start / poll / keep / revert) for the UI, `apply_with_confirm` for the CLI. A failed apply restores the snapshot before it returns.

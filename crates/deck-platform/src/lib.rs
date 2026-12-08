@@ -1,6 +1,12 @@
 //! The interface every OS backend implements.
 
-use deck_core::Display;
+mod mock;
+mod safe;
+
+use deck_core::{Capabilities, Configuration, Display, DisplayId, Invalid};
+
+pub use mock::MockBackend;
+pub use safe::{apply_with_confirm, Answer, Outcome, PendingApply, REVERT_AFTER};
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -13,7 +19,25 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<Invalid> for Error {
+    fn from(invalid: Invalid) -> Self {
+        Error(invalid.to_string())
+    }
+}
+
 pub trait DisplayBackend {
-    /// Read-only: lists connected displays and their modes.
+    /// Lists connected displays and their modes.
     fn displays(&self) -> Result<Vec<Display>, Error>;
+
+    /// What this backend can change on one display.
+    fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, Error>;
+
+    /// The current settings of every display, for restoring later.
+    fn snapshot(&self) -> Result<Configuration, Error> {
+        Ok(Configuration::from_displays(&self.displays()?)?)
+    }
+
+    /// Applies `config`. Displays it does not mention are left alone.
+    /// On error the state may be partly changed; callers restore a snapshot.
+    fn apply(&mut self, config: &Configuration) -> Result<(), Error>;
 }

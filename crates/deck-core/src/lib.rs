@@ -1,5 +1,13 @@
 //! Platform-independent display model. No OS calls here.
 
+mod capabilities;
+mod config;
+mod id;
+
+pub use capabilities::{Capabilities, Setting, Support};
+pub use config::{Change, Configuration, DisplaySettings, Invalid};
+pub use id::DisplayId;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mode {
     /// Logical ("looks like") size.
@@ -22,12 +30,47 @@ impl Mode {
     }
 }
 
+/// Clockwise rotation of the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation {
+    /// Accepts any multiple of 90, including negative ones.
+    pub fn from_degrees(degrees: f64) -> Option<Self> {
+        if degrees.fract() != 0.0 || degrees % 90.0 != 0.0 {
+            return None;
+        }
+        match (degrees as i64).rem_euclid(360) {
+            0 => Some(Rotation::Deg0),
+            90 => Some(Rotation::Deg90),
+            180 => Some(Rotation::Deg180),
+            270 => Some(Rotation::Deg270),
+            _ => None,
+        }
+    }
+
+    pub fn degrees(self) -> u16 {
+        match self {
+            Rotation::Deg0 => 0,
+            Rotation::Deg90 => 90,
+            Rotation::Deg180 => 180,
+            Rotation::Deg270 => 270,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Display {
-    pub id: u32,
+    pub id: DisplayId,
     pub name: String,
     pub is_main: bool,
-    pub rotation_degrees: f64,
+    pub rotation: Rotation,
     /// Physical width and height in millimetres, if reported.
     pub size_mm: Option<(f64, f64)>,
     pub current: Option<Mode>,
@@ -63,6 +106,16 @@ mod tests {
     fn ppi_of_a_27_inch_4k_panel() {
         let value = ppi((3840, 2160), (597.7, 336.2)).unwrap();
         assert!((value - 163.2).abs() < 0.5, "{value}");
+    }
+
+    #[test]
+    fn rotation_from_degrees() {
+        assert_eq!(Rotation::from_degrees(0.0), Some(Rotation::Deg0));
+        assert_eq!(Rotation::from_degrees(270.0), Some(Rotation::Deg270));
+        assert_eq!(Rotation::from_degrees(-90.0), Some(Rotation::Deg270));
+        assert_eq!(Rotation::from_degrees(450.0), Some(Rotation::Deg90));
+        assert_eq!(Rotation::from_degrees(45.0), None);
+        assert_eq!(Rotation::from_degrees(90.5), None);
     }
 
     #[test]

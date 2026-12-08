@@ -1,16 +1,18 @@
 use std::process::ExitCode;
 
-use deck_core::{ppi, Display, Mode};
-use deck_platform::{DisplayBackend, Error};
+use deck_core::{ppi, Display, Mode, Setting, Support};
+use deck_platform::{DisplayBackend, Error, MockBackend};
 
 #[cfg(target_os = "macos")]
-fn backend() -> Result<Box<dyn DisplayBackend>, Error> {
+fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
     Ok(Box::new(deck_platform_macos::MacBackend))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn backend() -> Result<Box<dyn DisplayBackend>, Error> {
-    Err(Error("only macOS is supported so far".into()))
+fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
+    Err(Error(
+        "only macOS is supported so far; use --mock for fake displays".into(),
+    ))
 }
 
 fn describe(mode: &Mode) -> String {
@@ -25,10 +27,30 @@ fn describe(mode: &Mode) -> String {
     )
 }
 
-fn print(display: &Display, show_modes: bool) {
+fn changeable(backend: &dyn DisplayBackend, display: &Display) -> String {
+    let Ok(caps) = backend.capabilities(&display.id) else {
+        return "unknown".into();
+    };
+    let list: Vec<String> = Setting::ALL
+        .into_iter()
+        .filter_map(|setting| match caps.get(setting) {
+            Support::Supported => Some(format!("{setting:?}")),
+            Support::Unofficial => Some(format!("{setting:?} (unofficial)")),
+            Support::Unavailable => None,
+        })
+        .collect();
+    if list.is_empty() {
+        "nothing yet".into()
+    } else {
+        list.join(", ")
+    }
+}
+
+fn print(backend: &dyn DisplayBackend, display: &Display, show_modes: bool) {
     let main = if display.is_main { " [main]" } else { "" };
-    println!("{}: {}{}", display.id, display.name, main);
-    println!("  rotation: {}", display.rotation_degrees);
+    println!("{}{}", display.name, main);
+    println!("  id:       {}", display.id);
+    println!("  rotation: {}", display.rotation.degrees());
     if let Some(mode) = &display.current {
         println!("  current:  {}", describe(mode));
         let pixels = (mode.pixel_width, mode.pixel_height);
@@ -37,6 +59,7 @@ fn print(display: &Display, show_modes: bool) {
             println!("  rendered PPI: {value:.0}");
         }
     }
+    println!("  can change: {}", changeable(backend, display));
     if show_modes {
         println!("  modes:");
         for mode in &display.modes {
@@ -46,18 +69,33 @@ fn print(display: &Display, show_modes: bool) {
 }
 
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1).unwrap_or_else(|| "list".into());
-    if command != "list" && command != "modes" {
-        eprintln!("usage: deck-cli [list|modes]");
-        return ExitCode::from(2);
-    }
-    match backend().and_then(|backend| backend.displays()) {
-        Ok(displays) => {
-            for display in &displays {
-                print(display, command == "modes");
+    let mut mock = false;
+    let mut command = None;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--mock" => mock = true,
+            "list" | "modes" if command.is_none() => command = Some(arg),
+            _ => {
+                eprintln!("usage: deck-cli [--mock] [list|modes]");
+                return ExitCode::from(2);
             }
-            ExitCode::SUCCESS
         }
+    }
+    let show_modes = command.as_deref() == Some("modes");
+
+    let backend: Result<Box<dyn DisplayBackend>, Error> = if mock {
+        Ok(Box::new(MockBackend::new()))
+    } else {
+        os_backend()
+    };
+    let result = backend.and_then(|backend| {
+        for display in &backend.displays()? {
+            print(backend.as_ref(), display, show_modes);
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE

@@ -1,10 +1,11 @@
-//! macOS backend using public Core Graphics functions. Read-only.
+//! macOS backend using public Core Graphics functions. Read-only for now:
+//! `apply` arrives with M4.
 #![cfg(target_os = "macos")]
 
 use std::ffi::c_void;
 use std::ptr;
 
-use deck_core::{Display, Mode};
+use deck_core::{Capabilities, Configuration, Display, DisplayId, Mode, Rotation};
 use deck_platform::{DisplayBackend, Error};
 
 type Ref = *const c_void;
@@ -68,6 +69,26 @@ impl DisplayBackend for MacBackend {
         }
         Ok(ids[..count as usize].iter().map(|&id| read(id)).collect())
     }
+
+    fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, Error> {
+        if !self.displays()?.iter().any(|d| &d.id == id) {
+            return Err(Error(format!("unknown display {id}")));
+        }
+        // Nothing can be changed until M4.
+        Ok(Capabilities::default())
+    }
+
+    fn apply(&mut self, _config: &Configuration) -> Result<(), Error> {
+        Err(Error(
+            "changing settings is not implemented on macOS yet".into(),
+        ))
+    }
+}
+
+/// Interim ID from the Core Graphics display number, which macOS can reassign
+/// after a reconnect. M2 replaces it with the display UUID.
+fn display_id(id: u32) -> DisplayId {
+    DisplayId::new("macos-cg", id)
 }
 
 fn read(id: u32) -> Display {
@@ -92,10 +113,10 @@ fn read(id: u32) -> Display {
         });
 
         Display {
-            id,
+            id: display_id(id),
             name,
             is_main: CGDisplayIsMain(id) != 0,
-            rotation_degrees: CGDisplayRotation(id),
+            rotation: Rotation::from_degrees(CGDisplayRotation(id)).unwrap_or_default(),
             size_mm: (size.width > 0.0 && size.height > 0.0).then_some((size.width, size.height)),
             current,
             modes: read_all_modes(id),
