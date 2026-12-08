@@ -330,3 +330,89 @@ fn utf16(buffer: &[u16]) -> String {
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
+
+/// Undocumented DisplayConfig request types for display scaling (W3 spike).
+#[cfg(feature = "unofficial")]
+mod dpi {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
+    };
+
+    pub const GET: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(-3);
+    pub const SET: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(-4);
+
+    #[repr(C)]
+    pub struct Get {
+        pub header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        pub min_rel: i32,
+        pub current_rel: i32,
+        pub max_rel: i32,
+    }
+
+    #[repr(C)]
+    pub struct Set {
+        pub header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        pub rel: i32,
+    }
+}
+
+#[cfg(feature = "unofficial")]
+impl WindowsBackend {
+    /// Current, recommended and offered scale of one display. Uses an
+    /// undocumented call that a Windows update could change.
+    pub fn scale(&self, id: &DisplayId) -> Result<crate::scale::ScaleInfo, Error> {
+        let path = find_path(id)?;
+        let mut request = dpi::Get {
+            header: header::<dpi::Get>(dpi::GET, path.sourceInfo.adapterId, path.sourceInfo.id),
+            min_rel: 0,
+            current_rel: 0,
+            max_rel: 0,
+        };
+        // SAFETY: the header's size matches the struct it starts.
+        let status = unsafe { DisplayConfigGetDeviceInfo(&mut request.header) };
+        if status != 0 {
+            return Err(Error(format!("reading the scale failed: {status}")));
+        }
+        crate::scale::from_relative(request.min_rel, request.current_rel, request.max_rel)
+            .ok_or_else(|| {
+                Error(format!(
+                    "unexpected scale reply: min {} current {} max {}",
+                    request.min_rel, request.current_rel, request.max_rel
+                ))
+            })
+    }
+
+    /// Sets the scale in percent; it must be one of [`scale`](Self::scale)'s
+    /// `offered` values. Takes effect at once and is remembered by Windows.
+    pub fn set_scale(&mut self, id: &DisplayId, percent: u32) -> Result<(), Error> {
+        let info = self.scale(id)?;
+        let rel = crate::scale::to_relative(&info, percent).ok_or_else(|| {
+            Error(format!(
+                "{percent}% is not offered; choose from {:?}",
+                info.offered
+            ))
+        })?;
+        let path = find_path(id)?;
+        let request = dpi::Set {
+            header: header::<dpi::Set>(dpi::SET, path.sourceInfo.adapterId, path.sourceInfo.id),
+            rel,
+        };
+        // SAFETY: the header's size matches the struct it starts.
+        let status = unsafe {
+            windows::Win32::Devices::Display::DisplayConfigSetDeviceInfo(&request.header)
+        };
+        if status != 0 {
+            return Err(Error(format!("setting the scale failed: {status}")));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "unofficial")]
+fn find_path(id: &DisplayId) -> Result<DISPLAYCONFIG_PATH_INFO, Error> {
+    let (paths, _) = query()?;
+    paths
+        .into_iter()
+        .find(|p| identify(p).is_ok_and(|i| &i.id == id))
+        .ok_or_else(|| Error(format!("unknown display {id}")))
+}

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["unofficial"]
+# Display scaling through undocumented DisplayConfig calls (W3 spike).
+unofficial = []
+
 [dependencies]
 deck-core = { path = "../deck-core" }
 deck-platform = { path = "../deck-platform" }
