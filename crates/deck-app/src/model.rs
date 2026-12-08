@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use deck_core::{Capabilities, Change, Display, DisplayId, Mode, Setting};
+use deck_core::{Capabilities, Change, Display, DisplayId, Mode, Rotation, Setting};
 use deck_platform::{DisplayBackend, Outcome, PendingApply, RevertFailed, REVERT_AFTER};
 
 pub type Resolution = (usize, usize);
@@ -15,6 +15,8 @@ pub struct Model {
     selected: Option<DisplayId>,
     /// The mode being edited for the selected display.
     draft: Option<Mode>,
+    /// The rotation being edited for the selected display.
+    draft_rotation: Rotation,
     pending: Option<PendingApply>,
     timeout: Duration,
     /// The last result or error, shown under the settings.
@@ -29,6 +31,7 @@ impl Model {
             caps: Vec::new(),
             selected: None,
             draft: None,
+            draft_rotation: Rotation::Deg0,
             pending: None,
             timeout: REVERT_AFTER,
             message: None,
@@ -64,7 +67,7 @@ impl Model {
                 .map(|d| d.id.clone())
         };
         self.selected = keep.or_else(fallback);
-        self.draft = self.selected().and_then(|d| d.current);
+        self.reset_draft();
     }
 
     /// Display names for the picker. Repeated names get " (2)", " (3)", ...
@@ -97,7 +100,7 @@ impl Model {
             return;
         }
         self.selected = Some(id.clone());
-        self.draft = self.selected().and_then(|d| d.current);
+        self.reset_draft();
         self.message = None;
     }
 
@@ -114,6 +117,33 @@ impl Model {
 
     pub fn draft(&self) -> Option<Mode> {
         self.draft
+    }
+
+    pub fn draft_rotation(&self) -> Rotation {
+        self.draft_rotation
+    }
+
+    fn reset_draft(&mut self) {
+        let (mode, rotation) = self
+            .selected()
+            .map_or((None, Rotation::default()), |d| (d.current, d.rotation));
+        self.draft = mode;
+        self.draft_rotation = rotation;
+    }
+
+    /// Rotations offered: all four if the backend can rotate, else the current one.
+    pub fn rotations(&self) -> Vec<Rotation> {
+        if self.capabilities().get(Setting::Rotation).is_available() {
+            Rotation::ALL.to_vec()
+        } else {
+            vec![self.draft_rotation]
+        }
+    }
+
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        if self.rotations().contains(&rotation) {
+            self.draft_rotation = rotation;
+        }
     }
 
     /// Modes reachable from the current one using only settings the backend
@@ -216,11 +246,15 @@ impl Model {
 
     /// True when the draft differs from what the display shows now.
     pub fn is_dirty(&self) -> bool {
-        self.draft.is_some() && self.draft != self.selected().and_then(|d| d.current)
+        let Some(display) = self.selected() else {
+            return false;
+        };
+        self.draft.is_some()
+            && (self.draft != display.current || self.draft_rotation != display.rotation)
     }
 
     pub fn discard(&mut self) {
-        self.draft = self.selected().and_then(|d| d.current);
+        self.reset_draft();
     }
 
     /// Applies the draft and starts the Keep / Revert countdown.
@@ -233,7 +267,7 @@ impl Model {
             let change = Change {
                 id: display.id.clone(),
                 mode: self.draft,
-                rotation: None,
+                rotation: Some(self.draft_rotation),
             };
             let caps = self.capabilities();
             let config = self
@@ -404,6 +438,26 @@ mod tests {
         assert!(m.countdown(Instant::now()).is_none());
         assert_eq!(m.selected().unwrap().current.unwrap().width, 1800);
         assert!(!m.is_dirty());
+    }
+
+    #[test]
+    fn rotation_is_offered_only_where_supported() {
+        let mut m = model();
+        // The built-in display cannot rotate.
+        assert_eq!(m.rotations(), vec![Rotation::Deg0]);
+        m.set_rotation(Rotation::Deg90);
+        assert!(!m.is_dirty());
+
+        let id = monitor(&m);
+        m.select(&id);
+        assert_eq!(m.rotations().len(), 4);
+        m.set_rotation(Rotation::Deg90);
+        assert!(m.is_dirty());
+        m.apply();
+        assert_eq!(m.selected().unwrap().rotation, Rotation::Deg90);
+        m.revert();
+        assert_eq!(m.selected().unwrap().rotation, Rotation::Deg0);
+        assert_eq!(m.draft_rotation(), Rotation::Deg0);
     }
 
     #[test]

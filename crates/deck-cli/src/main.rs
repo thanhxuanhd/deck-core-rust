@@ -1,24 +1,13 @@
+mod args;
+
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use deck_core::{ppi, Display, Mode, Setting, Support};
-use deck_platform::{DisplayBackend, Error, MockBackend};
-
-#[cfg(target_os = "macos")]
-fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
-    Ok(Box::new(deck_platform_macos::MacBackend))
-}
-
-#[cfg(windows)]
-fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
-    Ok(Box::new(deck_platform_windows::WindowsBackend))
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn os_backend() -> Result<Box<dyn DisplayBackend>, Error> {
-    Err(Error(
-        "only macOS and Windows are supported so far; use --mock for fake displays".into(),
-    ))
-}
+use args::{Args, Command, SetArgs};
+use deck_core::{ppi, Change, Display, Mode, Setting, Support};
+use deck_platform::{apply_with_confirm, Answer, DisplayBackend, Error, Outcome, REVERT_AFTER};
 
 fn describe(mode: &Mode) -> String {
     format!(
@@ -51,9 +40,9 @@ fn changeable(backend: &dyn DisplayBackend, display: &Display) -> String {
     }
 }
 
-fn print(backend: &dyn DisplayBackend, display: &Display, show_modes: bool) {
+fn print(backend: &dyn DisplayBackend, number: usize, display: &Display, show_modes: bool) {
     let main = if display.is_main { " [main]" } else { "" };
-    println!("{}{}", display.name, main);
+    println!("{number}. {}{}", display.name, main);
     println!("  id:       {}", display.id);
     match (display.rotation.degrees(), &display.current) {
         (0, _) | (_, None) => println!("  rotation: {}", display.rotation.degrees()),
@@ -79,31 +68,92 @@ fn print(backend: &dyn DisplayBackend, display: &Display, show_modes: bool) {
     }
 }
 
-fn main() -> ExitCode {
-    let mut mock = false;
-    let mut command = None;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--mock" => mock = true,
-            "list" | "modes" if command.is_none() => command = Some(arg),
-            _ => {
-                eprintln!("usage: deck-cli [--mock] [list|modes]");
-                return ExitCode::from(2);
-            }
-        }
+fn list(backend: &dyn DisplayBackend, show_modes: bool) -> Result<(), Error> {
+    for (index, display) in backend.displays()?.iter().enumerate() {
+        print(backend, index + 1, display, show_modes);
     }
-    let show_modes = command.as_deref() == Some("modes");
+    Ok(())
+}
 
-    let backend: Result<Box<dyn DisplayBackend>, Error> = if mock {
-        Ok(Box::new(MockBackend::new()))
-    } else {
-        os_backend()
+/// Waits up to `timeout` for a line on stdin. `None` when time runs out.
+fn ask(timeout: Duration) -> Option<Answer> {
+    eprint!(
+        "Keep these settings? Type y and Enter within {} s; anything else reverts: ",
+        timeout.as_secs_f64().round()
+    );
+    let _ = io::stderr().flush();
+    let (send, receive) = mpsc::channel();
+    // The reader may outlive a timeout; the process exits soon after anyway.
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = io::stdin().lock().read_line(&mut line);
+        let _ = send.send(line);
+    });
+    let Ok(line) = receive.recv_timeout(timeout) else {
+        eprintln!();
+        return None;
     };
-    let result = backend.and_then(|backend| {
-        for display in &backend.displays()? {
-            print(backend.as_ref(), display, show_modes);
+    if !line.ends_with('\n') {
+        eprintln!(); // End of input: finish the prompt line.
+    }
+    let keep = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    Some(if keep { Answer::Keep } else { Answer::Revert })
+}
+
+fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
+    let displays = backend.displays()?;
+    let display = args::find_display(&displays, &set.display).map_err(Error)?;
+    let mode = args::choose_mode(display, set).map_err(Error)?;
+    let change = Change {
+        id: display.id.clone(),
+        mode,
+        rotation: set.rotation,
+    };
+    let caps = backend.capabilities(&display.id)?;
+    let before = backend.snapshot()?;
+    let after = before.with_change(&change, display, &caps)?;
+    if after == before {
+        println!("{} already uses these settings.", display.name);
+        return Ok(());
+    }
+
+    let (old, new) = (before.get(&display.id), after.get(&display.id));
+    if let (Some(old), Some(new)) = (old, new) {
+        println!("{}:", display.name);
+        println!(
+            "  from {} rotation {}",
+            describe(&old.mode),
+            old.rotation.degrees()
+        );
+        println!(
+            "  to   {} rotation {}",
+            describe(&new.mode),
+            new.rotation.degrees()
+        );
+    }
+    let outcome = apply_with_confirm(backend, &after, REVERT_AFTER, ask)?;
+    println!(
+        "{}",
+        match outcome {
+            Outcome::Kept => "Changes kept.",
+            Outcome::Reverted => "Previous settings restored.",
+            Outcome::TimedOut => "No answer in time; previous settings restored.",
         }
-        Ok(())
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let Args { mock, command } = match args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}\n\n{}", args::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let result = deck_backends::backend(mock).and_then(|mut backend| match &command {
+        Command::List { modes } => list(backend.as_ref(), *modes),
+        Command::Set(args) => set(backend.as_mut(), args),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+deck-backends = { path = "../deck-backends" }
 deck-core = { path = "../deck-core" }
 deck-platform = { path = "../deck-platform" }
 eframe = "0.38"

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use deck_core::{Setting, Support};
+use deck_core::{Rotation, Setting, Support};
 use eframe::egui;
 
 use crate::model::Model;
@@ -104,6 +104,18 @@ fn settings(ui: &mut egui::Ui, model: &mut Model) {
                     }
                 },
             );
+            row(ui, "Rotation", caps.get(Setting::Rotation), |ui, label| {
+                let rotations = model.rotations();
+                let mut chosen = model.draft_rotation();
+                combo(ui, label, rotation_text(chosen), |ui| {
+                    for r in rotations {
+                        ui.selectable_value(&mut chosen, r, rotation_text(r));
+                    }
+                });
+                if chosen != model.draft_rotation() {
+                    model.set_rotation(chosen);
+                }
+            });
         });
 
     if caps.available().next().is_none() {
@@ -198,6 +210,10 @@ fn scale_text(scale: f64) -> String {
     format!("{}×", trim(scale))
 }
 
+fn rotation_text(rotation: Rotation) -> String {
+    format!("{}°", rotation.degrees())
+}
+
 fn hz_text(hz: f64) -> String {
     if hz == 0.0 {
         "Default".into()
@@ -225,10 +241,10 @@ mod tests {
         harness.get_by_label("Mock 27\" 4K").click();
         harness.run();
         assert_eq!(harness.state().selected().unwrap().name, "Mock 27\" 4K");
-        // Rotation is unofficial on the mock monitor but not part of this
-        // screen yet; the three mode settings are shown.
+        // Rotation is unofficial on the mock monitor, so it is shown too.
         harness.get_by_label("Resolution");
         harness.get_by_label("Refresh rate");
+        harness.get_by_label("Rotation");
     }
 
     #[test]

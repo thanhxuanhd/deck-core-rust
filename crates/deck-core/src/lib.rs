@@ -57,6 +57,13 @@ pub enum Rotation {
 }
 
 impl Rotation {
+    pub const ALL: [Rotation; 4] = [
+        Rotation::Deg0,
+        Rotation::Deg90,
+        Rotation::Deg180,
+        Rotation::Deg270,
+    ];
+
     /// Accepts any multiple of 90, including negative ones.
     pub fn from_degrees(degrees: f64) -> Option<Self> {
         if degrees.fract() != 0.0 || degrees % 90.0 != 0.0 {

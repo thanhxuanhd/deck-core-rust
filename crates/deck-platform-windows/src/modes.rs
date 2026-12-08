@@ -66,15 +66,8 @@ pub fn refresh_hz(hz: u32) -> f64 {
 /// each stretch setting). Sorted largest and fastest first. The current mode
 /// is always included, so a snapshot of it validates.
 pub fn clean(raw: &[RawMode], current: &RawMode) -> Vec<Mode> {
-    let depth = raw
-        .iter()
-        .map(|m| m.bits_per_pixel)
-        .max()
-        .unwrap_or(current.bits_per_pixel)
-        .max(current.bits_per_pixel);
     let mut modes: Vec<Mode> = Vec::new();
-    let wanted = raw.iter().filter(|m| m.bits_per_pixel == depth);
-    for mode in wanted.chain(std::iter::once(current)) {
+    for mode in candidates(raw, current) {
         let mode = convert(mode);
         if !modes.contains(&mode) {
             modes.push(mode);
@@ -87,6 +80,45 @@ pub fn clean(raw: &[RawMode], current: &RawMode) -> Vec<Mode> {
             .then(b.refresh_hz.total_cmp(&a.refresh_hz))
     });
     modes
+}
+
+/// The raw modes [`clean`] keeps: the deepest colour depth, then the current mode.
+fn candidates<'a>(raw: &'a [RawMode], current: &'a RawMode) -> impl Iterator<Item = &'a RawMode> {
+    let depth = raw
+        .iter()
+        .map(|m| m.bits_per_pixel)
+        .max()
+        .unwrap_or(current.bits_per_pixel)
+        .max(current.bits_per_pixel);
+    raw.iter()
+        .filter(move |m| m.bits_per_pixel == depth)
+        .chain(std::iter::once(current))
+}
+
+/// The GDI mode to set so the display shows `mode` turned by `rotation`: the
+/// inverse of [`clean`]. The rate comes from the matching raw mode, so a
+/// listed 59.94 Hz goes back as GDI's 59. `None` if `mode` is not one
+/// [`clean`] would list.
+pub fn to_raw(
+    raw: &[RawMode],
+    current: &RawMode,
+    mode: &Mode,
+    rotation: Rotation,
+) -> Option<RawMode> {
+    let source = candidates(raw, current).find(|r| convert(r) == *mode)?;
+    let (width, height) = mode.desktop_size(rotation);
+    Some(RawMode {
+        width: width as u32,
+        height: height as u32,
+        bits_per_pixel: source.bits_per_pixel,
+        hz: source.hz,
+        orientation: match rotation {
+            Rotation::Deg0 => 0,
+            Rotation::Deg90 => 1,
+            Rotation::Deg180 => 2,
+            Rotation::Deg270 => 3,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -161,5 +193,55 @@ mod tests {
         let modes = clean(&[], &raw(1024, 768, 32, 1, 0));
         assert_eq!(modes.len(), 1);
         assert_eq!(modes[0].refresh_hz, 0.0, "1 Hz means hardware default");
+    }
+
+    #[test]
+    fn listed_modes_map_back_to_gdi() {
+        let list = [
+            raw(1920, 1080, 32, 59, 0),
+            raw(1920, 1080, 32, 60, 0),
+            raw(1280, 720, 16, 60, 0),
+        ];
+        let current = raw(1920, 1080, 32, 60, 0);
+        for mode in clean(&list, &current) {
+            let back = to_raw(&list, &current, &mode, Rotation::Deg0).unwrap();
+            assert_eq!(convert(&back), mode, "round trip");
+        }
+        let ntsc = clean(&list, &current)
+            .into_iter()
+            .find(|m| m.refresh_hz == 59.94)
+            .unwrap();
+        assert_eq!(
+            to_raw(&list, &current, &ntsc, Rotation::Deg0).unwrap().hz,
+            59
+        );
+    }
+
+    #[test]
+    fn rotation_swaps_the_size_gdi_is_given() {
+        let list = [raw(2560, 1440, 32, 144, 0)];
+        let current = raw(2560, 1440, 32, 144, 0);
+        let mode = clean(&list, &current)[0];
+        let portrait = to_raw(&list, &current, &mode, Rotation::Deg90).unwrap();
+        assert_eq!(
+            (portrait.width, portrait.height, portrait.orientation),
+            (1440, 2560, 1)
+        );
+        let flipped = to_raw(&list, &current, &mode, Rotation::Deg180).unwrap();
+        assert_eq!(
+            (flipped.width, flipped.height, flipped.orientation),
+            (2560, 1440, 2)
+        );
+    }
+
+    #[test]
+    fn unlisted_modes_are_refused() {
+        let list = [raw(1920, 1080, 32, 60, 0), raw(1280, 720, 16, 60, 0)];
+        let current = raw(1920, 1080, 32, 60, 0);
+        let low_depth_only = convert(&list[1]);
+        assert_eq!(
+            to_raw(&list, &current, &low_depth_only, Rotation::Deg0),
+            None
+        );
     }
 }

@@ -1,12 +1,11 @@
-//! Display settings window. Runs on the mock backend until U4 connects the
-//! macOS backend.
+//! Display settings window. Uses this OS's backend, or fake displays with
+//! `--mock` or where no backend exists yet.
 
 mod model;
 mod ui;
 
 use std::time::Instant;
 
-use deck_platform::MockBackend;
 use eframe::egui;
 
 struct DeckApp {
@@ -24,7 +23,18 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 360.0]),
         ..Default::default()
     };
-    let model = model::Model::new(Box::new(MockBackend::new()));
+    let mock = std::env::args().skip(1).any(|a| a == "--mock");
+    let (backend, note) = match deck_backends::backend(mock) {
+        Ok(backend) => (backend, None),
+        Err(error) => (
+            deck_backends::backend(true).expect("the mock always starts"),
+            Some(format!("Showing fake displays: {error}")),
+        ),
+    };
+    let mut model = model::Model::new(backend);
+    if note.is_some() {
+        model.message = note;
+    }
     eframe::run_native(
         "Deck",
         options,

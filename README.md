@@ -2,7 +2,8 @@
 
 Cross-platform display settings manager. See `docs/adr/` for the design.
 
-Current state: read-only listing on macOS and Windows; the core contract (stable IDs,
+Current state: listing on macOS and Windows; on Windows, resolution, refresh
+rate and rotation can also be changed, with auto-revert. The core contract (stable IDs,
 capabilities, validated configurations, safe apply with auto-revert) runs
 against a mock backend on any OS.
 
@@ -10,7 +11,8 @@ against a mock backend on any OS.
 cargo run -p deck-cli -- list           # displays and current mode
 cargo run -p deck-cli -- modes          # plus every available mode
 cargo run -p deck-cli -- --mock list    # two fake displays, any OS
-cargo run -p deck-app                   # settings window (mock backend for now)
+cargo run -p deck-cli -- set 2 --res 2560x1440 --hz 144   # Windows; reverts in 15 s unless you type y
+cargo run -p deck-app                   # settings window (add -- --mock for fake displays)
 cargo test
 ```
 

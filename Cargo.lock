@@ -712,6 +712,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "deck-app"
 version = "0.1.0"
 dependencies = [
+ "deck-backends",
  "deck-core",
  "deck-platform",
  "eframe",
@@ -719,13 +720,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "deck-cli"
+name = "deck-backends"
 version = "0.1.0"
 dependencies = [
- "deck-core",
  "deck-platform",
  "deck-platform-macos",
  "deck-platform-windows",
+]
+
+[[package]]
+name = "deck-cli"
+version = "0.1.0"
+dependencies = [
+ "deck-backends",
+ "deck-core",
+ "deck-platform",
 ]
 
 [[package]]

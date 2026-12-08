@@ -1,6 +1,6 @@
-//! Win32 calls. Read-only until W2.
+//! Win32 calls. Settings are changed with ChangeDisplaySettingsEx (W2).
 
-use deck_core::{Capabilities, Configuration, Display, DisplayId};
+use deck_core::{Capabilities, Configuration, Display, DisplayId, Setting, Support};
 use deck_platform::{DisplayBackend, Error};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::{
@@ -12,7 +12,10 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TEST, CDS_TYPE,
+    CDS_UPDATEREGISTRY, DEVMODEW, DEVMODE_DISPLAY_ORIENTATION, DISP_CHANGE, DISP_CHANGE_SUCCESSFUL,
+    DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH,
+    ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
 };
 
 use crate::modes::{self, RawMode};
@@ -38,17 +41,100 @@ impl DisplayBackend for WindowsBackend {
     }
 
     fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, Error> {
-        if !self.displays()?.iter().any(|d| &d.id == id) {
+        // Identifying the paths is enough; listing every mode is not needed.
+        let (paths, _) = query()?;
+        if !paths.iter().any(|p| identify(p).is_ok_and(|i| &i.id == id)) {
             return Err(Error(format!("unknown display {id}")));
         }
-        // Nothing can be changed until W2.
-        Ok(Capabilities::default())
+        // Scale needs undocumented DisplayConfig calls (W3); colour profiles are W4.
+        let mut caps = Capabilities::default();
+        caps.set(Setting::Resolution, Support::Supported)
+            .set(Setting::RefreshRate, Support::Supported)
+            .set(Setting::Rotation, Support::Supported);
+        Ok(caps)
     }
 
-    fn apply(&mut self, _config: &Configuration) -> Result<(), Error> {
-        Err(Error(
-            "changing settings is not implemented on Windows yet".into(),
-        ))
+    /// Tests every changed display first, then stores them all and switches
+    /// in one step, so a mode Windows refuses changes nothing.
+    fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
+        let displays = self.displays()?;
+        config.validate(&displays)?;
+        let (paths, _) = query()?;
+
+        let mut staged = Vec::new();
+        for entry in &config.displays {
+            let display = displays.iter().find(|d| d.id == entry.id);
+            if display
+                .is_some_and(|d| d.current == Some(entry.mode) && d.rotation == entry.rotation)
+            {
+                continue; // Unchanged: leave it alone so it does not flicker.
+            }
+            let gdi_name = paths
+                .iter()
+                .filter_map(|p| identify(p).ok())
+                .find(|i| i.id == entry.id)
+                .map(|i| i.gdi_name)
+                .ok_or_else(|| Error(format!("unknown display {}", entry.id)))?;
+            let device = wide(&gdi_name);
+            let current = gdi_devmode(&device, ENUM_CURRENT_SETTINGS)
+                .ok_or_else(|| Error(format!("no current mode for {gdi_name}")))?;
+            let raw: Vec<RawMode> = (0..)
+                .map_while(|i| gdi_mode(&device, ENUM_DISPLAY_SETTINGS_MODE(i)))
+                .collect();
+            let target = modes::to_raw(&raw, &raw_mode(&current), &entry.mode, entry.rotation)
+                .ok_or_else(|| Error(format!("{} has no matching Windows mode", entry.id)))?;
+
+            let mut mode = current;
+            mode.dmPelsWidth = target.width;
+            mode.dmPelsHeight = target.height;
+            mode.dmBitsPerPel = target.bits_per_pixel;
+            mode.dmDisplayFrequency = target.hz;
+            mode.Anonymous1.Anonymous2.dmDisplayOrientation =
+                DEVMODE_DISPLAY_ORIENTATION(target.orientation);
+            mode.dmFields = DM_PELSWIDTH
+                | DM_PELSHEIGHT
+                | DM_BITSPERPEL
+                | DM_DISPLAYFREQUENCY
+                | DM_DISPLAYORIENTATION;
+            change(Some(&device), Some(&mode), CDS_TEST)
+                .map_err(|e| Error(format!("Windows refused the mode for {gdi_name}: {e}")))?;
+            staged.push((device, mode));
+        }
+
+        for (device, mode) in &staged {
+            change(Some(device), Some(mode), CDS_UPDATEREGISTRY | CDS_NORESET)?;
+        }
+        if !staged.is_empty() {
+            // Switches every display stored above at once.
+            change(None, None, CDS_TYPE(0))?;
+        }
+        Ok(())
+    }
+}
+
+/// One ChangeDisplaySettingsEx call. `None` for both applies stored changes.
+fn change(device: Option<&[u16]>, mode: Option<&DEVMODEW>, flags: CDS_TYPE) -> Result<(), Error> {
+    let name = device.map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
+    // SAFETY: `device` is NUL-terminated and `mode` has dmSize set.
+    let status =
+        unsafe { ChangeDisplaySettingsExW(name, mode.map(|m| m as *const _), None, flags, None) };
+    if status == DISP_CHANGE_SUCCESSFUL {
+        Ok(())
+    } else {
+        Err(Error(disp_change_text(status).into()))
+    }
+}
+
+fn disp_change_text(status: DISP_CHANGE) -> &'static str {
+    match status.0 {
+        1 => "a restart is needed",
+        -1 => "the driver failed",
+        -2 => "the mode is not supported",
+        -3 => "the settings could not be saved",
+        -4 => "invalid flags",
+        -5 => "invalid parameter",
+        -6 => "not possible with this display layout",
+        _ => "unknown error",
     }
 }
 
@@ -92,10 +178,14 @@ fn query() -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>
     Err(Error("display configuration kept changing".into()))
 }
 
-fn read(
-    path: &DISPLAYCONFIG_PATH_INFO,
-    infos: &[DISPLAYCONFIG_MODE_INFO],
-) -> Result<Display, Error> {
+/// Who a path's display is, without reading its modes.
+struct Identity {
+    id: DisplayId,
+    name: String,
+    gdi_name: String,
+}
+
+fn identify(path: &DISPLAYCONFIG_PATH_INFO) -> Result<Identity, Error> {
     let target = target_name(path)?;
     let gdi_name = source_gdi_name(path)?;
 
@@ -122,6 +212,14 @@ fn read(
     } else {
         DisplayId::new("windows", device_path)
     };
+    Ok(Identity { id, name, gdi_name })
+}
+
+fn read(
+    path: &DISPLAYCONFIG_PATH_INFO,
+    infos: &[DISPLAYCONFIG_MODE_INFO],
+) -> Result<Display, Error> {
+    let Identity { id, name, gdi_name } = identify(path)?;
 
     // SAFETY: without QDC_VIRTUAL_MODE_AWARE the union holds modeInfoIdx.
     let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
@@ -198,25 +296,30 @@ fn header<T>(
     }
 }
 
-fn gdi_mode(device: &[u16], which: ENUM_DISPLAY_SETTINGS_MODE) -> Option<RawMode> {
+fn gdi_devmode(device: &[u16], which: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     let mut mode = DEVMODEW {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
     // SAFETY: `device` is NUL-terminated and `mode.dmSize` is set.
     let ok = unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), which, &mut mode) };
-    if !ok.as_bool() {
-        return None;
-    }
+    ok.as_bool().then_some(mode)
+}
+
+fn gdi_mode(device: &[u16], which: ENUM_DISPLAY_SETTINGS_MODE) -> Option<RawMode> {
+    gdi_devmode(device, which).map(|mode| raw_mode(&mode))
+}
+
+fn raw_mode(mode: &DEVMODEW) -> RawMode {
     // SAFETY: for displays the union holds the display fields.
     let orientation = unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation };
-    Some(RawMode {
+    RawMode {
         width: mode.dmPelsWidth,
         height: mode.dmPelsHeight,
         bits_per_pixel: mode.dmBitsPerPel,
         hz: mode.dmDisplayFrequency,
         orientation: orientation.0,
-    })
+    }
 }
 
 fn utf16(buffer: &[u16]) -> String {

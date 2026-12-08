@@ -121,4 +121,9 @@ Each task should be one pull request.
   - A failed revert no longer loses the old settings: `PendingApply` comes back inside `RevertFailed` and is retried every `RETRY_AFTER` (1 s) by `poll`; `apply_with_confirm` retries once. `deck-app` keeps retrying and says so in the dialog.
   - `deck-app` reads capabilities once per reload instead of several times a frame.
   - Windows skips a display it cannot read instead of failing the whole list.
+- [~] W2: code done; real-hardware run still to do with the user. `deck-platform-windows` can now change resolution, refresh rate and rotation.
+  - Uses `ChangeDisplaySettingsEx`: every changed display is checked with `CDS_TEST`, saved with `CDS_NORESET`, then switched in one call; unchanged displays are left alone. `modes::to_raw` reverses `modes::clean`, so 59.94 Hz goes back as GDI's 59. Scale (W3) will need DisplayConfig.
+  - `deck-backends` picks the OS backend for both binaries. `deck-cli set <display> [--res WxH] [--hz N] [--scale N] [--rotate DEG]` uses safe apply with a 15 s stdin prompt. `list` numbers the displays for `set`.
+  - `deck-app` uses the real backend on macOS and Windows (fake displays with `--mock` or on Linux) and has a Rotation control.
+  - Tried once by accident: switching the ASUS to 800x600 and reverting worked. Still to check: keep, timeout, rotating the ARZOPA, and the window on Windows.
 - Next: M1-M5 need a Mac (then U4-U5). W2 (set resolution, refresh, rotation with safe apply) can be done and tested here. L0 needs a decision.
