@@ -24,7 +24,15 @@ impl DisplayBackend for WindowsBackend {
         let (paths, mode_infos) = query()?;
         let mut displays = Vec::new();
         for path in &paths {
-            displays.push(read(path, &mode_infos)?);
+            // One unreadable display (some virtual or indirect ones have no
+            // GDI modes) must not hide the others.
+            match read(path, &mode_infos) {
+                Ok(display) => displays.push(display),
+                Err(error) => eprintln!("deck: skipping a display: {error}"),
+            }
+        }
+        if displays.is_empty() && !paths.is_empty() {
+            return Err(Error("no display could be read".into()));
         }
         Ok(displays)
     }
@@ -138,7 +146,7 @@ fn read(
         rotation: modes::rotation(current.orientation),
         // Physical size needs EDID parsing; added with the stable-ID work.
         size_mm: None,
-        current: Some(modes::convert(&current, current.orientation)),
+        current: Some(modes::convert(&current)),
         modes: modes::clean(&raw, &current),
     })
 }

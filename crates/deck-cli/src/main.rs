@@ -55,7 +55,13 @@ fn print(backend: &dyn DisplayBackend, display: &Display, show_modes: bool) {
     let main = if display.is_main { " [main]" } else { "" };
     println!("{}{}", display.name, main);
     println!("  id:       {}", display.id);
-    println!("  rotation: {}", display.rotation.degrees());
+    match (display.rotation.degrees(), &display.current) {
+        (0, _) | (_, None) => println!("  rotation: {}", display.rotation.degrees()),
+        (degrees, Some(mode)) => {
+            let (w, h) = mode.desktop_size(display.rotation);
+            println!("  rotation: {degrees} (desktop {w}x{h})");
+        }
+    }
     if let Some(mode) = &display.current {
         println!("  current:  {}", describe(mode));
         let pixels = (mode.pixel_width, mode.pixel_height);

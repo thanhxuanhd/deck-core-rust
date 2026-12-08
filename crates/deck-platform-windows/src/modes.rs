@@ -27,11 +27,12 @@ fn is_portrait(orientation: u32) -> bool {
     orientation % 2 == 1
 }
 
-/// Converts one raw mode, swapping width and height if it was reported in a
-/// different orientation than `orientation`, so every mode matches the
-/// current desktop. Windows has no per-mode scale, so scale is always 1.
-pub fn convert(raw: &RawMode, orientation: u32) -> Mode {
-    let (width, height) = if is_portrait(raw.orientation) != is_portrait(orientation) {
+/// Converts one raw mode to the unrotated size the core expects (see
+/// [`Mode`]): GDI reports a rotated display's modes as the desktop sees them,
+/// so width and height are swapped back. Windows has no per-mode scale, so
+/// scale is always 1.
+pub fn convert(raw: &RawMode) -> Mode {
+    let (width, height) = if is_portrait(raw.orientation) {
         (raw.height, raw.width)
     } else {
         (raw.width, raw.height)
@@ -74,7 +75,7 @@ pub fn clean(raw: &[RawMode], current: &RawMode) -> Vec<Mode> {
     let mut modes: Vec<Mode> = Vec::new();
     let wanted = raw.iter().filter(|m| m.bits_per_pixel == depth);
     for mode in wanted.chain(std::iter::once(current)) {
-        let mode = convert(mode, current.orientation);
+        let mode = convert(mode);
         if !modes.contains(&mode) {
             modes.push(mode);
         }
@@ -125,15 +126,23 @@ mod tests {
     }
 
     #[test]
-    fn rotated_display_lists_portrait_sizes() {
-        // Listed in landscape, current desktop rotated 90 degrees.
-        let list = [raw(1920, 1080, 32, 60, 0), raw(1280, 720, 32, 60, 0)];
+    fn rotated_display_lists_unrotated_sizes() {
+        // GDI lists a 90-degree display's modes in portrait, mixed with
+        // landscape entries; all come out unrotated, once each.
+        let list = [
+            raw(1080, 1920, 32, 60, 1),
+            raw(1920, 1080, 32, 60, 0),
+            raw(720, 1280, 32, 60, 3),
+        ];
         let current = raw(1080, 1920, 32, 60, 1);
         let modes = clean(&list, &current);
-        assert_eq!((modes[0].width, modes[0].height), (1080, 1920));
-        assert_eq!((modes[1].width, modes[1].height), (720, 1280));
+        assert_eq!((modes[0].width, modes[0].height), (1920, 1080));
+        assert_eq!((modes[1].width, modes[1].height), (1280, 720));
         assert_eq!(modes.len(), 2, "current mode must not appear twice");
-        assert_eq!(rotation(current.orientation), Rotation::Deg90);
+        assert_eq!(convert(&current), modes[0]);
+        let rotation = rotation(current.orientation);
+        assert_eq!(rotation, Rotation::Deg90);
+        assert_eq!(modes[0].desktop_size(rotation), (1080, 1920));
     }
 
     #[test]

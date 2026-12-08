@@ -124,6 +124,9 @@ fn read(id: u32) -> Display {
     }
 }
 
+/// Core Graphics reports mode sizes unrotated, as [`Mode`] requires (to be
+/// confirmed on a rotated display during F1).
+///
 /// SAFETY: `mode` must be a valid CGDisplayModeRef.
 unsafe fn read_mode(mode: Ref) -> Mode {
     Mode {

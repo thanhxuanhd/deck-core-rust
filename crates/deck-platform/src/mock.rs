@@ -13,6 +13,8 @@ pub struct MockBackend {
     /// How many upcoming `apply` calls fail. A failing call changes the first
     /// display it touches and then errors, like a partly applied configuration.
     pub fail_applies: usize,
+    /// How many `apply` calls succeed before `fail_applies` takes effect.
+    pub fail_after: usize,
     /// Every configuration passed to `apply`, in order.
     pub applied: Vec<Configuration>,
 }
@@ -79,6 +81,7 @@ impl MockBackend {
             displays: vec![laptop, monitor],
             caps: vec![laptop_caps, monitor_caps],
             fail_applies: 0,
+            fail_after: 0,
             applied: Vec::new(),
         }
     }
@@ -117,8 +120,14 @@ impl DisplayBackend for MockBackend {
     fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
         self.applied.push(config.clone());
         config.validate(&self.displays)?;
-        let fail = self.fail_applies > 0;
-        self.fail_applies = self.fail_applies.saturating_sub(1);
+        let fail = if self.fail_after > 0 {
+            self.fail_after -= 1;
+            false
+        } else {
+            let fail = self.fail_applies > 0;
+            self.fail_applies = self.fail_applies.saturating_sub(1);
+            fail
+        };
         for entry in &config.displays {
             let index = self.index(&entry.id)?;
             let display = &mut self.displays[index];

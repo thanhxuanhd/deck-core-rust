@@ -8,9 +8,17 @@ pub use capabilities::{Capabilities, Setting, Support};
 pub use config::{Change, Configuration, DisplaySettings, Invalid};
 pub use id::DisplayId;
 
+/// One display mode.
+///
+/// Sizes are always **unrotated**: the mode as the panel reports it with
+/// rotation 0. A 1920x1080 monitor turned to portrait still lists 1920x1080,
+/// and [`Display::rotation`] says how it is turned; use
+/// [`Mode::desktop_size`] for the size the desktop sees. This keeps the mode
+/// list the same whatever the rotation, so a [`Change`] of mode and rotation
+/// together is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mode {
-    /// Logical ("looks like") size.
+    /// Logical ("looks like") size, unrotated.
     pub width: usize,
     pub height: usize,
     /// Size of the rendered framebuffer in pixels.
@@ -26,6 +34,14 @@ impl Mode {
             1.0
         } else {
             self.pixel_width as f64 / self.width as f64
+        }
+    }
+
+    /// Logical size as the desktop sees it with `rotation` applied.
+    pub fn desktop_size(&self, rotation: Rotation) -> (usize, usize) {
+        match rotation {
+            Rotation::Deg90 | Rotation::Deg270 => (self.height, self.width),
+            Rotation::Deg0 | Rotation::Deg180 => (self.width, self.height),
         }
     }
 }
@@ -70,6 +86,7 @@ pub struct Display {
     pub id: DisplayId,
     pub name: String,
     pub is_main: bool,
+    /// How the image is turned. Modes stay unrotated; see [`Mode`].
     pub rotation: Rotation,
     /// Physical width and height in millimetres, if reported.
     pub size_mm: Option<(f64, f64)>,
@@ -116,6 +133,21 @@ mod tests {
         assert_eq!(Rotation::from_degrees(450.0), Some(Rotation::Deg90));
         assert_eq!(Rotation::from_degrees(45.0), None);
         assert_eq!(Rotation::from_degrees(90.5), None);
+    }
+
+    #[test]
+    fn desktop_size_follows_rotation() {
+        let mode = Mode {
+            width: 1920,
+            height: 1080,
+            pixel_width: 1920,
+            pixel_height: 1080,
+            refresh_hz: 60.0,
+        };
+        assert_eq!(mode.desktop_size(Rotation::Deg0), (1920, 1080));
+        assert_eq!(mode.desktop_size(Rotation::Deg90), (1080, 1920));
+        assert_eq!(mode.desktop_size(Rotation::Deg180), (1920, 1080));
+        assert_eq!(mode.desktop_size(Rotation::Deg270), (1080, 1920));
     }
 
     #[test]

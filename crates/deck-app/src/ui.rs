@@ -166,10 +166,17 @@ fn message(ui: &mut egui::Ui, model: &Model) {
 fn confirm_dialog(ui: &mut egui::Ui, model: &mut Model, remaining: Duration) {
     egui::Modal::new(egui::Id::unique("confirm")).show(ui.ctx(), |ui| {
         ui.heading("Keep these display settings?");
-        ui.label(format!(
-            "Reverting in {} seconds.",
-            remaining.as_secs_f64().ceil() as u64
-        ));
+        if model.is_reverting() {
+            ui.label("Restoring the previous settings failed; trying again.");
+            if let Some(text) = &model.message {
+                ui.weak(text);
+            }
+        } else {
+            ui.label(format!(
+                "Reverting in {} seconds.",
+                remaining.as_secs_f64().ceil() as u64
+            ));
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Keep changes").clicked() {

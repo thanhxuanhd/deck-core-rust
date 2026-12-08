@@ -3,13 +3,15 @@
 use std::time::{Duration, Instant};
 
 use deck_core::{Capabilities, Change, Display, DisplayId, Mode, Setting};
-use deck_platform::{DisplayBackend, Outcome, PendingApply, REVERT_AFTER};
+use deck_platform::{DisplayBackend, Outcome, PendingApply, RevertFailed, REVERT_AFTER};
 
 pub type Resolution = (usize, usize);
 
 pub struct Model {
     backend: Box<dyn DisplayBackend>,
     displays: Vec<Display>,
+    /// Read once per reload: backends may enumerate every display to answer.
+    caps: Vec<(DisplayId, Capabilities)>,
     selected: Option<DisplayId>,
     /// The mode being edited for the selected display.
     draft: Option<Mode>,
@@ -24,6 +26,7 @@ impl Model {
         let mut model = Self {
             backend,
             displays: Vec::new(),
+            caps: Vec::new(),
             selected: None,
             draft: None,
             pending: None,
@@ -43,6 +46,11 @@ impl Model {
                 self.message = Some(format!("Could not read displays: {error}"));
             }
         }
+        self.caps = self
+            .displays
+            .iter()
+            .filter_map(|d| Some((d.id.clone(), self.backend.capabilities(&d.id).ok()?)))
+            .collect();
         let keep = self
             .selected
             .as_ref()
@@ -94,8 +102,13 @@ impl Model {
     }
 
     pub fn capabilities(&self) -> Capabilities {
-        self.selected()
-            .and_then(|d| self.backend.capabilities(&d.id).ok())
+        let Some(id) = self.selected.as_ref() else {
+            return Capabilities::default();
+        };
+        self.caps
+            .iter()
+            .find(|(c, _)| c == id)
+            .map(|&(_, caps)| caps)
             .unwrap_or_default()
     }
 
@@ -260,6 +273,11 @@ impl Model {
         }
     }
 
+    /// True while a failed revert waits to be tried again.
+    pub fn is_reverting(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.is_reverting())
+    }
+
     /// Call every frame: reverts once the countdown runs out.
     pub fn tick(&mut self, now: Instant) {
         let Some(pending) = self.pending.take() else {
@@ -268,16 +286,24 @@ impl Model {
         match pending.poll(self.backend.as_mut(), now) {
             Ok(Err(still_pending)) => self.pending = Some(still_pending),
             Ok(Ok(outcome)) => self.finish(Ok(outcome)),
-            Err(error) => self.finish(Err(error)),
+            Err(failed) => self.finish(Err(failed)),
         }
     }
 
-    fn finish(&mut self, result: Result<Outcome, deck_platform::Error>) {
+    /// A failed revert keeps the change pending, so `tick` retries it.
+    fn finish(&mut self, result: Result<Outcome, RevertFailed>) {
         self.message = Some(match result {
             Ok(Outcome::Kept) => "Changes kept.".into(),
             Ok(Outcome::Reverted) => "Previous settings restored.".into(),
             Ok(Outcome::TimedOut) => "No answer in time; previous settings restored.".into(),
-            Err(error) => format!("Could not restore previous settings: {error}"),
+            Err(failed) => {
+                let text = format!(
+                    "Could not restore previous settings, retrying: {}",
+                    failed.error
+                );
+                self.pending = Some(failed.pending);
+                text
+            }
         });
         self.reload();
     }
@@ -293,6 +319,8 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
 mod tests {
     use super::*;
     use deck_platform::MockBackend;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn model() -> Model {
         Model::new(Box::new(MockBackend::new()))
@@ -412,6 +440,59 @@ mod tests {
         assert!(m.countdown(Instant::now()).is_none());
         assert!(m.message.as_deref().unwrap().starts_with("Could not apply"));
         assert_eq!(m.selected().unwrap().current.unwrap().width, 1512);
+    }
+
+    #[test]
+    fn failed_revert_is_retried_until_it_works() {
+        let mut backend = MockBackend::new();
+        backend.fail_after = 1; // the apply works, the first revert fails
+        backend.fail_applies = 1;
+        let mut m = Model::new(Box::new(backend));
+        m.set_resolution((1800, 1169));
+        m.apply();
+        m.revert();
+        assert!(m.is_reverting(), "{:?}", m.message);
+        assert!(m.message.as_deref().unwrap().contains("retrying"));
+        // Not retried before RETRY_AFTER.
+        m.tick(Instant::now());
+        assert!(m.is_reverting());
+
+        m.tick(Instant::now() + deck_platform::RETRY_AFTER);
+        assert!(m.countdown(Instant::now()).is_none());
+        assert_eq!(m.selected().unwrap().current.unwrap().width, 1512);
+        assert_eq!(m.message.as_deref(), Some("Previous settings restored."));
+    }
+
+    /// Counts capability reads, which are slow on real backends.
+    struct Counting(MockBackend, Rc<Cell<usize>>);
+
+    impl DisplayBackend for Counting {
+        fn displays(&self) -> Result<Vec<Display>, deck_platform::Error> {
+            self.0.displays()
+        }
+        fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, deck_platform::Error> {
+            self.1.set(self.1.get() + 1);
+            self.0.capabilities(id)
+        }
+        fn apply(&mut self, config: &deck_core::Configuration) -> Result<(), deck_platform::Error> {
+            self.0.apply(config)
+        }
+    }
+
+    #[test]
+    fn capabilities_are_read_once_per_reload() {
+        let reads = Rc::new(Cell::new(0));
+        let mut m = Model::new(Box::new(Counting(MockBackend::new(), reads.clone())));
+        assert_eq!(reads.get(), 2, "one per display");
+        for _ in 0..10 {
+            m.resolutions();
+            m.scales();
+            m.refresh_rates();
+            m.set_resolution((1800, 1169));
+        }
+        assert_eq!(reads.get(), 2);
+        m.reload();
+        assert_eq!(reads.get(), 4);
     }
 
     #[test]

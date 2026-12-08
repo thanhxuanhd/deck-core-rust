@@ -28,13 +28,35 @@ pub enum Outcome {
     TimedOut,
 }
 
+/// How long to wait before trying a failed revert again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(1);
+
 /// A configuration that has been applied and awaits confirmation.
 #[must_use = "an unanswered change must be kept or reverted"]
 #[derive(Debug)]
 pub struct PendingApply {
     previous: Configuration,
     deadline: Instant,
+    /// Set once a revert has been asked for (or the deadline passed), so
+    /// later polls keep retrying it instead of waiting for an answer.
+    reverting: Option<Outcome>,
 }
+
+/// Restoring the previous settings failed. The change is handed back so the
+/// caller can try again; it will not be lost.
+#[derive(Debug)]
+pub struct RevertFailed {
+    pub pending: PendingApply,
+    pub error: Error,
+}
+
+impl std::fmt::Display for RevertFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "restoring previous settings failed: {}", self.error)
+    }
+}
+
+impl std::error::Error for RevertFailed {}
 
 impl PendingApply {
     /// Saves the current state and applies `config`. If applying fails, the
@@ -56,6 +78,7 @@ impl PendingApply {
         Ok(Self {
             previous,
             deadline: Instant::now() + timeout,
+            reverting: None,
         })
     }
 
@@ -72,13 +95,19 @@ impl PendingApply {
         now >= self.deadline
     }
 
+    /// True after a revert failed and is waiting to be retried.
+    pub fn is_reverting(&self) -> bool {
+        self.reverting.is_some()
+    }
+
     pub fn keep(self) -> Outcome {
         Outcome::Kept
     }
 
-    pub fn revert(self, backend: &mut dyn DisplayBackend) -> Result<Outcome, Error> {
-        backend.apply(&self.previous)?;
-        Ok(Outcome::Reverted)
+    /// Restores the previous settings. On failure the change comes back
+    /// inside the error and [`poll`](Self::poll) retries after [`RETRY_AFTER`].
+    pub fn revert(self, backend: &mut dyn DisplayBackend) -> Result<Outcome, RevertFailed> {
+        self.restore(backend, Outcome::Reverted, Instant::now())
     }
 
     /// Call regularly from an event loop. Reverts once the deadline passes;
@@ -87,17 +116,37 @@ impl PendingApply {
         self,
         backend: &mut dyn DisplayBackend,
         now: Instant,
-    ) -> Result<Result<Outcome, Self>, Error> {
+    ) -> Result<Result<Outcome, Self>, RevertFailed> {
         if !self.is_expired(now) {
             return Ok(Err(self));
         }
-        backend.apply(&self.previous)?;
-        Ok(Ok(Outcome::TimedOut))
+        let outcome = self.reverting.unwrap_or(Outcome::TimedOut);
+        self.restore(backend, outcome, now).map(Ok)
+    }
+
+    fn restore(
+        mut self,
+        backend: &mut dyn DisplayBackend,
+        outcome: Outcome,
+        now: Instant,
+    ) -> Result<Outcome, RevertFailed> {
+        match backend.apply(&self.previous) {
+            Ok(()) => Ok(outcome),
+            Err(error) => {
+                self.reverting = Some(outcome);
+                self.deadline = now + RETRY_AFTER;
+                Err(RevertFailed {
+                    pending: self,
+                    error,
+                })
+            }
+        }
     }
 }
 
 /// Applies `config`, then calls `ask` with the time allowed to answer.
 /// `ask` returns `None` when that time runs out; the old settings then return.
+/// A failed revert is tried once more after [`RETRY_AFTER`].
 pub fn apply_with_confirm(
     backend: &mut dyn DisplayBackend,
     config: &Configuration,
@@ -105,12 +154,19 @@ pub fn apply_with_confirm(
     ask: impl FnOnce(Duration) -> Option<Answer>,
 ) -> Result<Outcome, Error> {
     let pending = PendingApply::start(backend, config, timeout)?;
-    match ask(pending.remaining(Instant::now())) {
-        Some(Answer::Keep) => Ok(pending.keep()),
-        Some(Answer::Revert) => pending.revert(backend),
-        None => {
-            backend.apply(&pending.previous)?;
-            Ok(Outcome::TimedOut)
+    let outcome = match ask(pending.remaining(Instant::now())) {
+        Some(Answer::Keep) => return Ok(pending.keep()),
+        Some(Answer::Revert) => Outcome::Reverted,
+        None => Outcome::TimedOut,
+    };
+    match pending.restore(backend, outcome, Instant::now()) {
+        Ok(outcome) => Ok(outcome),
+        Err(failed) => {
+            std::thread::sleep(RETRY_AFTER);
+            failed
+                .pending
+                .restore(backend, outcome, Instant::now())
+                .map_err(|again| Error(again.to_string()))
         }
     }
 }
@@ -217,6 +273,41 @@ mod tests {
         let (mut backend, _, target) = setup();
         let pending = PendingApply::start(&mut backend, &target, REVERT_AFTER).unwrap();
         backend.fail_applies = 1;
-        assert!(pending.revert(&mut backend).is_err());
+        let failed = pending.revert(&mut backend).unwrap_err();
+        assert!(failed.pending.is_reverting());
+        assert_eq!(
+            backend.snapshot().unwrap(),
+            target,
+            "the monitor is still on the new mode"
+        );
+    }
+
+    #[test]
+    fn failed_revert_is_retried_by_poll() {
+        let (mut backend, before, target) = setup();
+        let pending = PendingApply::start(&mut backend, &target, REVERT_AFTER).unwrap();
+        backend.fail_applies = 1;
+        let failed = pending.revert(&mut backend).unwrap_err();
+        let now = Instant::now();
+
+        // Not retried before RETRY_AFTER, even though the countdown had time left.
+        let pending = match failed.pending.poll(&mut backend, now).unwrap() {
+            Err(pending) => pending,
+            Ok(outcome) => panic!("retried too early: {outcome:?}"),
+        };
+        let outcome = pending.poll(&mut backend, now + RETRY_AFTER).unwrap();
+        assert!(matches!(outcome, Ok(Outcome::Reverted)));
+        assert_eq!(backend.snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn confirm_retries_a_failed_revert_once() {
+        let (mut backend, before, target) = setup();
+        // The apply succeeds; the first revert fails, the retry works.
+        backend.fail_after = 1;
+        backend.fail_applies = 1;
+        let outcome = apply_with_confirm(&mut backend, &target, REVERT_AFTER, |_| None).unwrap();
+        assert_eq!(outcome, Outcome::TimedOut);
+        assert_eq!(backend.snapshot().unwrap(), before);
     }
 }

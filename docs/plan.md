@@ -102,7 +102,7 @@ Each task should be one pull request.
 ## Status (2026-12-08)
 
 - [ ] F1: waiting for a run on a real Mac.
-- [ ] F2: workflow written (`.github/workflows/ci.yml`); Git setup, first push and a green run are still needed.
+- [ ] F2: workflow written (`.github/workflows/ci.yml`) and the repository has a remote, but `main` has not been pushed since the first commit, so CI has not run on C, U or W work yet.
 - [x] C1-C6: implemented and unit-tested on Linux; the macOS crate passes `cargo clippy --target aarch64-apple-darwin` but has not run on a Mac.
   - C1 `DisplayId` is opaque (`backend:key`). macOS uses an interim `macos-cg:<number>` until M2.
   - C4 macOS reports no capabilities and `apply` returns an error until M4.
@@ -116,4 +116,9 @@ Each task should be one pull request.
   - ID: the monitor device path (EDID vendor/product + connector UID).
   - Modes: deepest colour depth only, de-duplicated, rotated to match the desktop; GDI's rounded-down rates (59, 119) are restored to 59.94, 119.88 Hz. This is a heuristic; W2 can read exact rates for the current mode from DisplayConfig.
   - Not yet: physical size (needs EDID), so no PPI line; `deck-app` still uses the mock.
+- [x] Pre-W2 review fixes:
+  - `Mode` sizes are always unrotated; `Mode::desktop_size(rotation)` gives what the desktop sees. Windows now converts GDI's rotated modes back (checked on the rotated ARZOPA); macOS is assumed to match (check in F1).
+  - A failed revert no longer loses the old settings: `PendingApply` comes back inside `RevertFailed` and is retried every `RETRY_AFTER` (1 s) by `poll`; `apply_with_confirm` retries once. `deck-app` keeps retrying and says so in the dialog.
+  - `deck-app` reads capabilities once per reload instead of several times a frame.
+  - Windows skips a display it cannot read instead of failing the whole list.
 - Next: M1-M5 need a Mac (then U4-U5). W2 (set resolution, refresh, rotation with safe apply) can be done and tested here. L0 needs a decision.

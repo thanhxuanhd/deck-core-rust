@@ -39,7 +39,7 @@ Design rules:
 3. **Stable identity.** Show the friendly name; match on EDID data and connector.
 4. **Unofficial APIs are isolated** behind a feature flag and fail gracefully.
 
-Target shape of the trait (only `displays` exists so far):
+Shape of the trait (implemented in `deck-platform`; `snapshot` has a default):
 
 ```rust
 trait DisplayBackend {

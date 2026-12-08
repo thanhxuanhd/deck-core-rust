@@ -6,7 +6,9 @@ mod safe;
 use deck_core::{Capabilities, Configuration, Display, DisplayId, Invalid};
 
 pub use mock::MockBackend;
-pub use safe::{apply_with_confirm, Answer, Outcome, PendingApply, REVERT_AFTER};
+pub use safe::{
+    apply_with_confirm, Answer, Outcome, PendingApply, RevertFailed, RETRY_AFTER, REVERT_AFTER,
+};
 
 #[derive(Debug)]
 pub struct Error(pub String);
