@@ -10,6 +10,8 @@ pub struct DisplaySettings {
     pub id: DisplayId,
     pub mode: Mode,
     pub rotation: Rotation,
+    /// `None` where the display has no [`DesktopScale`](crate::DesktopScale).
+    pub desktop_scale: Option<f64>,
 }
 
 /// Settings for every display. A snapshot of the current state, or a target.
@@ -24,6 +26,7 @@ pub struct Change {
     pub id: DisplayId,
     pub mode: Option<Mode>,
     pub rotation: Option<Rotation>,
+    pub desktop_scale: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +37,8 @@ pub enum Invalid {
     NoCurrentMode(DisplayId),
     /// The mode is not one the display reports.
     UnsupportedMode(DisplayId, Mode),
+    /// The desktop scale is not one the display offers.
+    UnsupportedScale(DisplayId, f64),
     /// The backend cannot change this setting on this display.
     Unavailable(DisplayId, Setting),
 }
@@ -49,6 +54,13 @@ impl fmt::Display for Invalid {
                 "display {id} does not support {}x{} (pixels {}x{}) @ {:.2} Hz",
                 mode.width, mode.height, mode.pixel_width, mode.pixel_height, mode.refresh_hz
             ),
+            Invalid::UnsupportedScale(id, scale) => {
+                write!(
+                    f,
+                    "display {id} does not offer scale {:.0} %",
+                    scale * 100.0
+                )
+            }
             Invalid::Unavailable(id, setting) => {
                 write!(f, "{setting:?} cannot be changed on display {id}")
             }
@@ -70,6 +82,7 @@ impl Configuration {
                         .current
                         .ok_or_else(|| Invalid::NoCurrentMode(display.id.clone()))?,
                     rotation: display.rotation,
+                    desktop_scale: display.desktop_scale.as_ref().map(|s| s.current),
                 })
             })
             .collect::<Result<_, Invalid>>()?;
@@ -92,6 +105,11 @@ impl Configuration {
                 .ok_or_else(|| Invalid::UnknownDisplay(entry.id.clone()))?;
             if !display.modes.contains(&entry.mode) {
                 return Err(Invalid::UnsupportedMode(entry.id.clone(), entry.mode));
+            }
+            if let Some(scale) = entry.desktop_scale {
+                if !offers(display, scale) {
+                    return Err(Invalid::UnsupportedScale(entry.id.clone(), scale));
+                }
             }
         }
         Ok(())
@@ -145,8 +163,25 @@ impl Configuration {
             }
             entry.rotation = rotation;
         }
+        if let Some(scale) = change.desktop_scale {
+            if entry.desktop_scale != Some(scale) {
+                if !offers(display, scale) {
+                    return Err(Invalid::UnsupportedScale(id.clone(), scale));
+                }
+                unavailable(Setting::Scale)?;
+            }
+            entry.desktop_scale = Some(scale);
+        }
         Ok(next)
     }
+}
+
+/// Offered scales are compared with this tolerance, as they are factors.
+fn offers(display: &Display, scale: f64) -> bool {
+    display
+        .desktop_scale
+        .as_ref()
+        .is_some_and(|s| s.offered.iter().any(|o| (o - scale).abs() < 1e-6))
 }
 
 #[cfg(test)]
@@ -178,6 +213,7 @@ mod tests {
                 mode(1280, 720, 1, 60.0),
                 mode(1920, 1080, 2, 60.0),
             ],
+            desktop_scale: None,
         }
     }
 
@@ -194,6 +230,7 @@ mod tests {
             id: DisplayId::new("test", "a"),
             mode,
             rotation,
+            desktop_scale: None,
         }
     }
 
@@ -285,6 +322,7 @@ mod tests {
             id: DisplayId::new("test", "zzz"),
             mode: mode(1920, 1080, 1, 60.0),
             rotation: Rotation::Deg0,
+            desktop_scale: None,
         };
         let config = Configuration {
             displays: vec![stranger],
@@ -292,6 +330,60 @@ mod tests {
         assert!(matches!(
             config.validate(&[d]),
             Err(Invalid::UnknownDisplay(_))
+        ));
+    }
+
+    fn windows_like() -> Display {
+        let mut d = display();
+        d.desktop_scale = Some(crate::DesktopScale {
+            current: 1.5,
+            recommended: Some(1.5),
+            offered: vec![1.0, 1.25, 1.5, 1.75],
+        });
+        d
+    }
+
+    #[test]
+    fn desktop_scale_is_validated() {
+        let d = windows_like();
+        let config = Configuration::from_displays(std::slice::from_ref(&d)).unwrap();
+        assert_eq!(config.displays[0].desktop_scale, Some(1.5));
+        let scale = |s| Change {
+            desktop_scale: Some(s),
+            ..change(None, None)
+        };
+
+        let next = config
+            .with_change(&scale(1.25), &d, &all_supported())
+            .unwrap();
+        assert_eq!(next.displays[0].desktop_scale, Some(1.25));
+        next.validate(std::slice::from_ref(&d)).unwrap();
+
+        assert_eq!(
+            config.with_change(&scale(3.0), &d, &all_supported()),
+            Err(Invalid::UnsupportedScale(d.id.clone(), 3.0))
+        );
+        let mut caps = all_supported();
+        caps.set(Setting::Scale, Support::Unavailable);
+        assert_eq!(
+            config.with_change(&scale(1.25), &d, &caps),
+            Err(Invalid::Unavailable(d.id.clone(), Setting::Scale))
+        );
+        config.with_change(&scale(1.5), &d, &caps).unwrap();
+    }
+
+    #[test]
+    fn scale_on_a_display_without_desktop_scale_is_rejected() {
+        let d = display();
+        let config = Configuration::from_displays(std::slice::from_ref(&d)).unwrap();
+        assert_eq!(config.displays[0].desktop_scale, None);
+        let change = Change {
+            desktop_scale: Some(1.0),
+            ..change(None, None)
+        };
+        assert!(matches!(
+            config.with_change(&change, &d, &all_supported()),
+            Err(Invalid::UnsupportedScale(..))
         ));
     }
 

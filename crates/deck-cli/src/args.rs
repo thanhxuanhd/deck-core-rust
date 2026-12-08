@@ -8,6 +8,8 @@ usage: deck-cli [--mock] [list|modes]
        deck-cli [--mock] set <display> [--res WxH] [--hz RATE] [--scale N] [--rotate DEG]
 
 <display> is the number shown by `list`, a display ID, or a unique name.
+--scale takes a factor (1.5) or a percentage (150%). On Windows it sets the
+desktop scale; on macOS it picks a HiDPI mode.
 Options left out keep their current value. After the change you have 15 s
 to type y to keep it; anything else, or no answer, restores the old settings.";
 
@@ -74,7 +76,7 @@ fn parse_set(words: &mut impl Iterator<Item = String>) -> Result<SetArgs, String
         match flag.as_str() {
             "--res" => set.resolution = Some(resolution(&value()?)?),
             "--hz" => set.hz = Some(number(&value()?, "refresh rate")?),
-            "--scale" => set.scale = Some(number(&value()?, "scale")?),
+            "--scale" => set.scale = Some(scale(&value()?)?),
             "--rotate" => {
                 let text = value()?;
                 set.rotation = Some(
@@ -100,6 +102,19 @@ fn resolution(text: &str) -> Result<(usize, usize), String> {
         w.trim().parse().map_err(|_| bad())?,
         h.trim().parse().map_err(|_| bad())?,
     ))
+}
+
+/// "1.5" or "150%".
+fn scale(text: &str) -> Result<f64, String> {
+    let value = match text.strip_suffix('%') {
+        Some(percent) => number(percent.trim(), "scale")? / 100.0,
+        None => number(text, "scale")?,
+    };
+    if value > 0.0 {
+        Ok(value)
+    } else {
+        Err("scale must be above 0".into())
+    }
 }
 
 fn number(text: &str, what: &str) -> Result<f64, String> {
@@ -142,8 +157,15 @@ const SCALE_TOLERANCE: f64 = 0.01;
 /// The listed mode `set` should switch to, or `None` if only rotation
 /// changes. Settings not asked for stay as close to the current ones as the
 /// display allows.
+/// On a display with a desktop scale, `--scale` is that scale (see
+/// [`desktop_scale`]) and plays no part here.
 pub fn choose_mode(display: &Display, set: &SetArgs) -> Result<Option<Mode>, String> {
-    if !set.changes_mode() {
+    let mode_scale = if display.desktop_scale.is_some() {
+        None
+    } else {
+        set.scale
+    };
+    if set.resolution.is_none() && set.hz.is_none() && mode_scale.is_none() {
         return Ok(None);
     }
     let current = display
@@ -169,12 +191,9 @@ pub fn choose_mode(display: &Display, set: &SetArgs) -> Result<Option<Mode>, Str
             set.hz
                 .is_none_or(|hz| (m.refresh_hz - hz).abs() < HZ_TOLERANCE)
         })
-        .filter(|m| {
-            set.scale
-                .is_none_or(|s| (m.scale() - s).abs() < SCALE_TOLERANCE)
-        })
+        .filter(|m| mode_scale.is_none_or(|s| (m.scale() - s).abs() < SCALE_TOLERANCE))
         .collect();
-    let want_scale = set.scale.unwrap_or(current.scale());
+    let want_scale = mode_scale.unwrap_or(current.scale());
     let want_hz = set.hz.unwrap_or(current.refresh_hz);
     let best = matching.into_iter().min_by(|a, b| {
         let key = |m: &Mode| {
@@ -199,6 +218,32 @@ pub fn choose_mode(display: &Display, set: &SetArgs) -> Result<Option<Mode>, Str
             offered.join(", ")
         )
     })
+}
+
+/// The desktop scale to ask for: `--scale` on displays that have one,
+/// matched to an offered value within 1 %.
+pub fn desktop_scale(display: &Display, set: &SetArgs) -> Result<Option<f64>, String> {
+    let (Some(wanted), Some(desktop)) = (set.scale, &display.desktop_scale) else {
+        return Ok(None);
+    };
+    desktop
+        .offered
+        .iter()
+        .copied()
+        .find(|o| (o - wanted).abs() < SCALE_TOLERANCE)
+        .map(Some)
+        .ok_or_else(|| {
+            let offered: Vec<String> = desktop
+                .offered
+                .iter()
+                .map(|o| format!("{}%", (o * 100.0).round()))
+                .collect();
+            format!(
+                "scale {}% is not offered; choose from {}",
+                (wanted * 100.0).round(),
+                offered.join(", ")
+            )
+        })
 }
 
 #[cfg(test)]
@@ -314,6 +359,26 @@ mod tests {
 
         assert_eq!(
             choose_mode(monitor, &set_args("set 2 --rotate 90")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn scale_is_the_desktop_scale_where_there_is_one() {
+        let list = MockBackend::with_desktop_scale().displays().unwrap();
+        let monitor = &list[1];
+        let set = set_args("set 2 --scale 125%");
+        assert_eq!(set.scale, Some(1.25));
+        assert_eq!(choose_mode(monitor, &set).unwrap(), None, "mode untouched");
+        assert_eq!(desktop_scale(monitor, &set).unwrap(), Some(1.25));
+        let error = desktop_scale(monitor, &set_args("set 2 --scale 300%")).unwrap_err();
+        assert!(error.contains("100%, 125%, 150%, 175%, 200%"), "{error}");
+        assert!(parse(words("set 2 --scale 0")).is_err());
+
+        // Without a desktop scale (macOS kind), --scale picks a mode instead.
+        let mac = &displays()[1];
+        assert_eq!(
+            desktop_scale(mac, &set_args("set 2 --scale 2")).unwrap(),
             None
         );
     }

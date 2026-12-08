@@ -126,5 +126,5 @@ Each task should be one pull request.
   - `deck-backends` picks the OS backend for both binaries. `deck-cli set <display> [--res WxH] [--hz N] [--scale N] [--rotate DEG]` uses safe apply with a 15 s stdin prompt. `list` numbers the displays for `set`.
   - `deck-app` uses the real backend on macOS and Windows (fake displays with `--mock` or on Linux) and has a Rotation control.
   - Tried once by accident: switching the ASUS to 800x600 and reverting worked. Still to check: keep, timeout, rotating the ARZOPA, and the window on Windows.
-- [~] W3 spike: reading the scale works on both monitors; setting it is built but not run. See [spikes/w3-windows-scale.md](spikes/w3-windows-scale.md) for results, checks still to do and the contract question.
+- [~] W3: reading the scale works on both monitors; the core has a separate `DesktopScale` setting, wired into Windows `apply`, safe apply, `deck-app` and `deck-cli set --scale`. Setting it on real hardware has not run yet. See [spikes/w3-windows-scale.md](spikes/w3-windows-scale.md) for results, checks still to do and the contract question.
 - Next: M1-M5 need a Mac (then U4-U5). W2 (set resolution, refresh, rotation with safe apply) can be done and tested here. L0 needs a decision.

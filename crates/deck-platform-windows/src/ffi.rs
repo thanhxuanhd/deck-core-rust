@@ -1,6 +1,6 @@
 //! Win32 calls. Settings are changed with ChangeDisplaySettingsEx (W2).
 
-use deck_core::{Capabilities, Configuration, Display, DisplayId, Setting, Support};
+use deck_core::{Capabilities, Configuration, DesktopScale, Display, DisplayId, Setting, Support};
 use deck_platform::{DisplayBackend, Error};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::{
@@ -43,19 +43,24 @@ impl DisplayBackend for WindowsBackend {
     fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, Error> {
         // Identifying the paths is enough; listing every mode is not needed.
         let (paths, _) = query()?;
-        if !paths.iter().any(|p| identify(p).is_ok_and(|i| &i.id == id)) {
-            return Err(Error(format!("unknown display {id}")));
-        }
-        // Scale needs undocumented DisplayConfig calls (W3); colour profiles are W4.
+        let path = paths
+            .iter()
+            .find(|p| identify(p).is_ok_and(|i| &i.id == id))
+            .ok_or_else(|| Error(format!("unknown display {id}")))?;
+        // Colour profiles are W4.
         let mut caps = Capabilities::default();
         caps.set(Setting::Resolution, Support::Supported)
             .set(Setting::RefreshRate, Support::Supported)
             .set(Setting::Rotation, Support::Supported);
+        if desktop_scale(path).is_some() {
+            caps.set(Setting::Scale, Support::Unofficial);
+        }
         Ok(caps)
     }
 
     /// Tests every changed display first, then stores them all and switches
-    /// in one step, so a mode Windows refuses changes nothing.
+    /// in one step, so a mode Windows refuses changes nothing. Desktop scale
+    /// is set afterwards, as what Windows offers depends on the mode.
     fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
         let displays = self.displays()?;
         config.validate(&displays)?;
@@ -107,6 +112,21 @@ impl DisplayBackend for WindowsBackend {
         if !staged.is_empty() {
             // Switches every display stored above at once.
             change(None, None, CDS_TYPE(0))?;
+        }
+
+        for entry in &config.displays {
+            let Some(scale) = entry.desktop_scale else {
+                continue;
+            };
+            let display = displays.iter().find(|d| d.id == entry.id);
+            if display
+                .and_then(|d| d.desktop_scale.as_ref())
+                .map(|s| s.current)
+                == Some(scale)
+            {
+                continue;
+            }
+            set_desktop_scale(&entry.id, scale)?;
         }
         Ok(())
     }
@@ -246,6 +266,7 @@ fn read(
         size_mm: None,
         current: Some(modes::convert(&current)),
         modes: modes::clean(&raw, &current),
+        desktop_scale: desktop_scale(path),
     })
 }
 
@@ -358,54 +379,90 @@ mod dpi {
 
 #[cfg(feature = "unofficial")]
 impl WindowsBackend {
-    /// Current, recommended and offered scale of one display. Uses an
-    /// undocumented call that a Windows update could change.
+    /// Scale in percent, straight from Windows (for the W3 spike tool).
     pub fn scale(&self, id: &DisplayId) -> Result<crate::scale::ScaleInfo, Error> {
-        let path = find_path(id)?;
-        let mut request = dpi::Get {
-            header: header::<dpi::Get>(dpi::GET, path.sourceInfo.adapterId, path.sourceInfo.id),
-            min_rel: 0,
-            current_rel: 0,
-            max_rel: 0,
-        };
-        // SAFETY: the header's size matches the struct it starts.
-        let status = unsafe { DisplayConfigGetDeviceInfo(&mut request.header) };
-        if status != 0 {
-            return Err(Error(format!("reading the scale failed: {status}")));
-        }
-        crate::scale::from_relative(request.min_rel, request.current_rel, request.max_rel)
-            .ok_or_else(|| {
-                Error(format!(
-                    "unexpected scale reply: min {} current {} max {}",
-                    request.min_rel, request.current_rel, request.max_rel
-                ))
-            })
+        read_scale(&find_path(id)?)
     }
 
-    /// Sets the scale in percent; it must be one of [`scale`](Self::scale)'s
-    /// `offered` values. Takes effect at once and is remembered by Windows.
+    /// Sets the scale in percent at once, without safe apply (spike tool).
     pub fn set_scale(&mut self, id: &DisplayId, percent: u32) -> Result<(), Error> {
-        let info = self.scale(id)?;
-        let rel = crate::scale::to_relative(&info, percent).ok_or_else(|| {
-            Error(format!(
-                "{percent}% is not offered; choose from {:?}",
-                info.offered
-            ))
-        })?;
-        let path = find_path(id)?;
-        let request = dpi::Set {
-            header: header::<dpi::Set>(dpi::SET, path.sourceInfo.adapterId, path.sourceInfo.id),
-            rel,
-        };
-        // SAFETY: the header's size matches the struct it starts.
-        let status = unsafe {
-            windows::Win32::Devices::Display::DisplayConfigSetDeviceInfo(&request.header)
-        };
-        if status != 0 {
-            return Err(Error(format!("setting the scale failed: {status}")));
-        }
-        Ok(())
+        set_desktop_scale(id, f64::from(percent) / 100.0)
     }
+}
+
+#[cfg(feature = "unofficial")]
+fn read_scale(path: &DISPLAYCONFIG_PATH_INFO) -> Result<crate::scale::ScaleInfo, Error> {
+    let mut request = dpi::Get {
+        header: header::<dpi::Get>(dpi::GET, path.sourceInfo.adapterId, path.sourceInfo.id),
+        min_rel: 0,
+        current_rel: 0,
+        max_rel: 0,
+    };
+    // SAFETY: the header's size matches the struct it starts.
+    let status = unsafe { DisplayConfigGetDeviceInfo(&mut request.header) };
+    if status != 0 {
+        return Err(Error(format!("reading the scale failed: {status}")));
+    }
+    crate::scale::from_relative(request.min_rel, request.current_rel, request.max_rel).ok_or_else(
+        || {
+            Error(format!(
+                "unexpected scale reply: min {} current {} max {}",
+                request.min_rel, request.current_rel, request.max_rel
+            ))
+        },
+    )
+}
+
+/// The display's scale in core terms, or `None` if it cannot be read or the
+/// `unofficial` feature is off.
+fn desktop_scale(path: &DISPLAYCONFIG_PATH_INFO) -> Option<DesktopScale> {
+    #[cfg(feature = "unofficial")]
+    {
+        let factor = |percent: u32| f64::from(percent) / 100.0;
+        read_scale(path).ok().map(|info| DesktopScale {
+            current: factor(info.current),
+            recommended: Some(factor(info.recommended)),
+            offered: info.offered.into_iter().map(factor).collect(),
+        })
+    }
+    #[cfg(not(feature = "unofficial"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(feature = "unofficial")]
+fn set_desktop_scale(id: &DisplayId, scale: f64) -> Result<(), Error> {
+    let path = find_path(id)?;
+    let info = read_scale(&path)?;
+    let percent = (scale * 100.0).round() as u32;
+    let rel = crate::scale::to_relative(&info, percent).ok_or_else(|| {
+        Error(format!(
+            "{percent} % is not offered for {id}; choose from {:?}",
+            info.offered
+        ))
+    })?;
+    let request = dpi::Set {
+        header: header::<dpi::Set>(dpi::SET, path.sourceInfo.adapterId, path.sourceInfo.id),
+        rel,
+    };
+    // SAFETY: the header's size matches the struct it starts.
+    let status =
+        unsafe { windows::Win32::Devices::Display::DisplayConfigSetDeviceInfo(&request.header) };
+    if status != 0 {
+        return Err(Error(format!("setting the scale failed: {status}")));
+    }
+    Ok(())
+}
+
+/// Without the feature no display has a desktop scale, so validation
+/// refuses any scale before this is reached.
+#[cfg(not(feature = "unofficial"))]
+fn set_desktop_scale(id: &DisplayId, _scale: f64) -> Result<(), Error> {
+    Err(Error(format!(
+        "changing the scale of {id} needs the `unofficial` feature"
+    )))
 }
 
 #[cfg(feature = "unofficial")]

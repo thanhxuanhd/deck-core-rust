@@ -1,6 +1,6 @@
 # Spike W3: Windows display scaling
 
-**Date:** 2026-12-08. **Status:** reading works; setting is built but not yet run.
+**Date:** 2026-12-08. **Status:** reading works; setting is built and wired into safe apply, but not yet run.
 **Verdict so far:** go, as an `Unofficial` setting, if the checks below pass.
 
 ## What Windows offers
@@ -43,11 +43,21 @@ SetDpi and the windows-DPI-scaling-sample project) rely on the same table.
 3. Whether the change survives sign-out (Settings' own changes do).
 4. A custom scale (Settings > Advanced scaling) and how `current` reports it.
 
-## Contract question for integration
+## Contract decision (implemented)
 
 Windows scale is per monitor and independent of the mode; macOS scale is part
-of the mode (HiDPI modes). The `Mode` model only covers the macOS kind.
-Recommendation: add `scale: Option<f64>` to `Change` and `DisplaySettings`. On
-macOS the backend turns it into the matching HiDPI mode; on Windows it is the
-DPI value above. The UI keeps one Scale control. Decide this before W3 is wired
-into `apply` and safe apply.
+of the mode (HiDPI modes). Rather than one `scale` field that macOS would turn
+back into a mode, the core now has an optional **desktop scale** for systems
+where scale is its own setting (Windows, and GNOME on Wayland later):
+
+- `Display::desktop_scale: Option<DesktopScale>` (current, recommended, offered,
+  as factors); `DisplaySettings` and `Change` carry `desktop_scale: Option<f64>`.
+- Validation refuses a scale that is not offered (`Invalid::UnsupportedScale`)
+  or that the backend cannot change (`Setting::Scale`).
+- Windows reports it with `Scale (unofficial)` capability, and `apply` sets it
+  after any mode change (what is offered depends on the mode). Safe apply
+  restores it like any other setting.
+- `deck-app` drives one Scale control from either source and shows Windows'
+  values as percentages with "(recommended)". `deck-cli set --scale 125%` sets it.
+
+Checks 1-4 above still decide whether this stays on by default.

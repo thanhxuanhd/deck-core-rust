@@ -59,6 +59,21 @@ fn print(backend: &dyn DisplayBackend, number: usize, display: &Display, show_mo
             println!("  rendered PPI: {value:.0}");
         }
     }
+    if let Some(scale) = &display.desktop_scale {
+        let recommended = scale.recommended.map_or(String::new(), |r| {
+            format!(", recommended {:.0}%", r * 100.0)
+        });
+        let offered: Vec<String> = scale
+            .offered
+            .iter()
+            .map(|o| format!("{:.0}%", o * 100.0))
+            .collect();
+        println!(
+            "  desktop scale: {:.0}%{recommended} (offered {})",
+            scale.current * 100.0,
+            offered.join(", ")
+        );
+    }
     println!("  can change: {}", changeable(backend, display));
     if show_modes {
         println!("  modes:");
@@ -108,6 +123,7 @@ fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
         id: display.id.clone(),
         mode,
         rotation: set.rotation,
+        desktop_scale: args::desktop_scale(display, set).map_err(Error)?,
     };
     let caps = backend.capabilities(&display.id)?;
     let before = backend.snapshot()?;
@@ -120,15 +136,22 @@ fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
     let (old, new) = (before.get(&display.id), after.get(&display.id));
     if let (Some(old), Some(new)) = (old, new) {
         println!("{}:", display.name);
+        let scale = |s: Option<f64>| {
+            s.map_or(String::new(), |s| {
+                format!(", desktop scale {:.0}%", s * 100.0)
+            })
+        };
         println!(
-            "  from {} rotation {}",
+            "  from {} rotation {}{}",
             describe(&old.mode),
-            old.rotation.degrees()
+            old.rotation.degrees(),
+            scale(old.desktop_scale)
         );
         println!(
-            "  to   {} rotation {}",
+            "  to   {} rotation {}{}",
             describe(&new.mode),
-            new.rotation.degrees()
+            new.rotation.degrees(),
+            scale(new.desktop_scale)
         );
     }
     let outcome = apply_with_confirm(backend, &after, REVERT_AFTER, ask)?;

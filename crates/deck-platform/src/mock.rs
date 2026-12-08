@@ -1,7 +1,7 @@
 //! A fake backend with two displays, for tests and for running on any OS (C5).
 
 use deck_core::{
-    Capabilities, Configuration, Display, DisplayId, Mode, Rotation, Setting, Support,
+    Capabilities, Configuration, DesktopScale, Display, DisplayId, Mode, Rotation, Setting, Support,
 };
 
 use crate::{DisplayBackend, Error};
@@ -51,6 +51,7 @@ impl MockBackend {
                 mode(1800, 1169, 2, 120.0),
                 mode(3024, 1964, 1, 120.0),
             ],
+            desktop_scale: None,
         };
         let monitor = Display {
             id: DisplayId::new("mock", "external-4k"),
@@ -66,6 +67,7 @@ impl MockBackend {
                 mode(1920, 1080, 2, 60.0),
                 mode(1920, 1080, 1, 60.0),
             ],
+            desktop_scale: None,
         };
 
         let mut laptop_caps = Capabilities::default();
@@ -91,6 +93,21 @@ impl MockBackend {
         for display in &mut self.displays {
             display.name = name.into();
         }
+    }
+
+    /// Makes the external monitor behave like Windows: no HiDPI modes, and a
+    /// separate desktop scale (150 % of 100-200 %), changeable unofficially.
+    pub fn with_desktop_scale() -> Self {
+        let mut mock = Self::new();
+        let monitor = &mut mock.displays[1];
+        monitor.modes.retain(|m| m.scale() == 1.0);
+        monitor.desktop_scale = Some(DesktopScale {
+            current: 1.5,
+            recommended: Some(1.5),
+            offered: vec![1.0, 1.25, 1.5, 1.75, 2.0],
+        });
+        mock.caps[1].set(Setting::Scale, Support::Unofficial);
+        mock
     }
 
     /// Sets one setting's support on every display.
@@ -133,6 +150,10 @@ impl DisplayBackend for MockBackend {
             let display = &mut self.displays[index];
             display.current = Some(entry.mode);
             display.rotation = entry.rotation;
+            if let (Some(scale), Some(desktop)) = (entry.desktop_scale, &mut display.desktop_scale)
+            {
+                desktop.current = scale;
+            }
             if fail {
                 return Err(Error(format!("mock failure after changing {}", entry.id)));
             }
@@ -168,6 +189,7 @@ mod tests {
                     id: monitor.id.clone(),
                     mode: Some(target),
                     rotation: Some(Rotation::Deg90),
+                    desktop_scale: None,
                 },
                 monitor,
                 &backend.capabilities(&monitor.id).unwrap(),
@@ -189,6 +211,18 @@ mod tests {
             backend.snapshot().unwrap(),
             MockBackend::new().snapshot().unwrap()
         );
+    }
+
+    #[test]
+    fn desktop_scale_variant_applies_scale() {
+        let mut backend = MockBackend::with_desktop_scale();
+        let mut config = backend.snapshot().unwrap();
+        assert_eq!(config.displays[1].desktop_scale, Some(1.5));
+        config.displays[1].desktop_scale = Some(1.25);
+        backend.apply(&config).unwrap();
+        let monitor = &backend.displays().unwrap()[1];
+        assert_eq!(monitor.desktop_scale.as_ref().unwrap().current, 1.25);
+        assert!(monitor.modes.iter().all(|m| m.scale() == 1.0));
     }
 
     #[test]

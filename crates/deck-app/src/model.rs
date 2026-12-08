@@ -17,6 +17,8 @@ pub struct Model {
     draft: Option<Mode>,
     /// The rotation being edited for the selected display.
     draft_rotation: Rotation,
+    /// The desktop scale being edited, for displays that have one.
+    draft_desktop_scale: Option<f64>,
     pending: Option<PendingApply>,
     timeout: Duration,
     /// The last result or error, shown under the settings.
@@ -32,6 +34,7 @@ impl Model {
             selected: None,
             draft: None,
             draft_rotation: Rotation::Deg0,
+            draft_desktop_scale: None,
             pending: None,
             timeout: REVERT_AFTER,
             message: None,
@@ -124,11 +127,18 @@ impl Model {
     }
 
     fn reset_draft(&mut self) {
-        let (mode, rotation) = self
-            .selected()
-            .map_or((None, Rotation::default()), |d| (d.current, d.rotation));
+        let (mode, rotation, scale) =
+            self.selected()
+                .map_or((None, Rotation::default(), None), |d| {
+                    (
+                        d.current,
+                        d.rotation,
+                        d.desktop_scale.as_ref().map(|s| s.current),
+                    )
+                });
         self.draft = mode;
         self.draft_rotation = rotation;
+        self.draft_desktop_scale = scale;
     }
 
     /// Rotations offered: all four if the backend can rotate, else the current one.
@@ -179,7 +189,15 @@ impl Model {
     }
 
     /// Scales offered at the draft's resolution, smallest first.
+    /// With a desktop scale (Windows), the scales the OS offers instead.
     pub fn scales(&self) -> Vec<f64> {
+        if let Some(desktop) = self.selected().and_then(|d| d.desktop_scale.as_ref()) {
+            return if self.capabilities().get(Setting::Scale).is_available() {
+                desktop.offered.clone()
+            } else {
+                vec![desktop.current]
+            };
+        }
         let Some(draft) = self.draft else {
             return Vec::new();
         };
@@ -212,8 +230,27 @@ impl Model {
         self.pick(resolution, None, None);
     }
 
+    /// The scale shown in the Scale control.
+    pub fn draft_scale(&self) -> Option<f64> {
+        self.draft_desktop_scale.or(self.draft.map(|d| d.scale()))
+    }
+
+    /// True when scale is a separate desktop setting (Windows), not a mode.
+    pub fn has_desktop_scale(&self) -> bool {
+        self.draft_desktop_scale.is_some()
+    }
+
+    /// The scale the OS recommends, where it says.
+    pub fn recommended_scale(&self) -> Option<f64> {
+        self.selected()?.desktop_scale.as_ref()?.recommended
+    }
+
     pub fn set_scale(&mut self, scale: f64) {
-        if let Some(d) = self.draft {
+        if self.draft_desktop_scale.is_some() {
+            if self.scales().contains(&scale) {
+                self.draft_desktop_scale = Some(scale);
+            }
+        } else if let Some(d) = self.draft {
             self.pick((d.width, d.height), Some(scale), None);
         }
     }
@@ -250,7 +287,9 @@ impl Model {
             return false;
         };
         self.draft.is_some()
-            && (self.draft != display.current || self.draft_rotation != display.rotation)
+            && (self.draft != display.current
+                || self.draft_rotation != display.rotation
+                || self.draft_desktop_scale != display.desktop_scale.as_ref().map(|s| s.current))
     }
 
     pub fn discard(&mut self) {
@@ -268,6 +307,7 @@ impl Model {
                 id: display.id.clone(),
                 mode: self.draft,
                 rotation: Some(self.draft_rotation),
+                desktop_scale: self.draft_desktop_scale,
             };
             let caps = self.capabilities();
             let config = self
@@ -458,6 +498,36 @@ mod tests {
         m.revert();
         assert_eq!(m.selected().unwrap().rotation, Rotation::Deg0);
         assert_eq!(m.draft_rotation(), Rotation::Deg0);
+    }
+
+    #[test]
+    fn desktop_scale_is_its_own_setting() {
+        let mut m = Model::new(Box::new(MockBackend::with_desktop_scale()));
+        let id = monitor(&m);
+        m.select(&id);
+        assert_eq!(m.scales(), vec![1.0, 1.25, 1.5, 1.75, 2.0]);
+        assert_eq!(m.draft_scale(), Some(1.5));
+        assert_eq!(m.recommended_scale(), Some(1.5));
+
+        // Changing the scale keeps the mode; a scale not offered is ignored.
+        let mode = m.draft();
+        m.set_scale(3.0);
+        assert!(!m.is_dirty());
+        m.set_scale(1.25);
+        assert_eq!(m.draft(), mode);
+        assert!(m.is_dirty());
+
+        m.apply();
+        let applied = m
+            .selected()
+            .unwrap()
+            .desktop_scale
+            .as_ref()
+            .unwrap()
+            .current;
+        assert_eq!(applied, 1.25);
+        m.revert();
+        assert_eq!(m.draft_scale(), Some(1.5));
     }
 
     #[test]

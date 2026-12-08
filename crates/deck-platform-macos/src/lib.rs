@@ -120,6 +120,8 @@ fn read(id: u32) -> Display {
             size_mm: (size.width > 0.0 && size.height > 0.0).then_some((size.width, size.height)),
             current,
             modes: read_all_modes(id),
+            // macOS scale is part of each mode.
+            desktop_scale: None,
         }
     }
 }

@@ -8,6 +8,18 @@ pub use capabilities::{Capabilities, Setting, Support};
 pub use config::{Change, Configuration, DisplaySettings, Invalid};
 pub use id::DisplayId;
 
+/// A desktop scale chosen separately from the mode, as on Windows (and GNOME
+/// on Wayland). macOS has none: there the scale is part of each [`Mode`].
+/// Factors, so 1.5 is 150 %.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesktopScale {
+    pub current: f64,
+    /// The value the OS marks as recommended, if it says.
+    pub recommended: Option<f64>,
+    /// What the OS offers for the current mode, smallest first.
+    pub offered: Vec<f64>,
+}
+
 /// One display mode.
 ///
 /// Sizes are always **unrotated**: the mode as the panel reports it with
@@ -99,6 +111,8 @@ pub struct Display {
     pub size_mm: Option<(f64, f64)>,
     pub current: Option<Mode>,
     pub modes: Vec<Mode>,
+    /// `Some` where scale is a separate setting; see [`DesktopScale`].
+    pub desktop_scale: Option<DesktopScale>,
 }
 
 /// Pixels per inch from the diagonal, so it is unaffected by rotation.

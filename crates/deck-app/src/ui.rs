@@ -77,13 +77,29 @@ fn settings(ui: &mut egui::Ui, model: &mut Model) {
             );
             row(ui, "Scale", caps.get(Setting::Scale), |ui, label| {
                 let scales = model.scales();
-                let mut chosen = draft.scale();
-                combo(ui, label, scale_text(chosen), |ui| {
+                let recommended = model.recommended_scale();
+                let percent = model.has_desktop_scale();
+                let text = |s: f64| {
+                    // Windows shows its desktop scale as a percentage.
+                    let value = if percent {
+                        percent_text(s)
+                    } else {
+                        scale_text(s)
+                    };
+                    if recommended == Some(s) {
+                        format!("{value} (recommended)")
+                    } else {
+                        value
+                    }
+                };
+                let current = model.draft_scale().unwrap_or(draft.scale());
+                let mut chosen = current;
+                combo(ui, label, text(chosen), |ui| {
                     for s in scales {
-                        ui.selectable_value(&mut chosen, s, scale_text(s));
+                        ui.selectable_value(&mut chosen, s, text(s));
                     }
                 });
-                if chosen != draft.scale() {
+                if chosen != current {
                     model.set_scale(chosen);
                 }
             });
@@ -210,6 +226,10 @@ fn scale_text(scale: f64) -> String {
     format!("{}×", trim(scale))
 }
 
+fn percent_text(scale: f64) -> String {
+    format!("{} %", (scale * 100.0).round())
+}
+
 fn rotation_text(rotation: Rotation) -> String {
     format!("{}°", rotation.degrees())
 }
@@ -265,6 +285,7 @@ mod tests {
     fn number_formatting() {
         assert_eq!(scale_text(2.0), "2×");
         assert_eq!(scale_text(1.5), "1.5×");
+        assert_eq!(percent_text(1.25), "125 %");
         assert_eq!(hz_text(59.94), "59.94 Hz");
         assert_eq!(hz_text(60.0), "60 Hz");
         assert_eq!(hz_text(0.0), "Default");
