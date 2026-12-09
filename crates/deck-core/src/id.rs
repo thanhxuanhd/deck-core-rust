@@ -20,6 +20,13 @@ impl DisplayId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Reads back an ID written out with [`as_str`](Self::as_str), as in a
+    /// saved layout. `None` if it has no backend prefix.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (backend, key) = text.split_once(':')?;
+        (!backend.is_empty() && !key.is_empty()).then(|| Self(text.to_string()))
+    }
 }
 
 impl fmt::Display for DisplayId {
@@ -36,5 +43,13 @@ mod tests {
     fn backend_prefix_keeps_ids_apart() {
         assert_ne!(DisplayId::new("macos", "1"), DisplayId::new("mock", "1"));
         assert_eq!(DisplayId::new("mock", "a").as_str(), "mock:a");
+    }
+
+    #[test]
+    fn parse_reads_back_as_str() {
+        let id = DisplayId::new("windows", r"\\?\DISPLAY#AUS27A1#5&1:2");
+        assert_eq!(DisplayId::parse(id.as_str()), Some(id));
+        assert_eq!(DisplayId::parse("no-prefix"), None);
+        assert_eq!(DisplayId::parse(":key"), None);
     }
 }

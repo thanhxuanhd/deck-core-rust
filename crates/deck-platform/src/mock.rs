@@ -1,7 +1,8 @@
 //! A fake backend with two displays, for tests and for running on any OS (C5).
 
 use deck_core::{
-    Capabilities, Configuration, DesktopScale, Display, DisplayId, Mode, Rotation, Setting, Support,
+    Capabilities, ColorProfile, ColorProfiles, Configuration, DesktopScale, Display, DisplayId,
+    Mode, Rotation, Setting, Support,
 };
 
 use crate::{DisplayBackend, Error};
@@ -17,6 +18,10 @@ pub struct MockBackend {
     pub fail_after: usize,
     /// Every configuration passed to `apply`, in order.
     pub applied: Vec<Configuration>,
+    /// Displays taken away by [`unplug`](Self::unplug), with their capabilities.
+    unplugged: Vec<(Display, Capabilities)>,
+    /// Bumped by every change, as [`DisplayBackend::fingerprint`].
+    generation: u64,
 }
 
 fn mode(width: usize, height: usize, scale: usize, hz: f64) -> Mode {
@@ -27,6 +32,19 @@ fn mode(width: usize, height: usize, scale: usize, hz: f64) -> Mode {
         pixel_height: height * scale,
         refresh_hz: hz,
     }
+}
+
+fn profiles(current: &str, offered: &[(&str, &str)]) -> Option<ColorProfiles> {
+    Some(ColorProfiles {
+        current: current.into(),
+        offered: offered
+            .iter()
+            .map(|(id, name)| ColorProfile {
+                id: (*id).into(),
+                name: (*name).into(),
+            })
+            .collect(),
+    })
 }
 
 impl Default for MockBackend {
@@ -52,6 +70,14 @@ impl MockBackend {
                 mode(3024, 1964, 1, 120.0),
             ],
             desktop_scale: None,
+            color_profiles: profiles(
+                "builtin.icc",
+                &[
+                    ("builtin.icc", "Mock Built-in Retina"),
+                    ("srgb.icc", "sRGB IEC61966-2.1"),
+                    ("p3.icc", "Display P3"),
+                ],
+            ),
         };
         let monitor = Display {
             id: DisplayId::new("mock", "external-4k"),
@@ -68,6 +94,13 @@ impl MockBackend {
                 mode(1920, 1080, 1, 60.0),
             ],
             desktop_scale: None,
+            color_profiles: profiles(
+                "srgb.icc",
+                &[
+                    ("srgb.icc", "sRGB IEC61966-2.1"),
+                    ("calibrated.icc", "Mock 27\" 4K (calibrated)"),
+                ],
+            ),
         };
 
         let mut laptop_caps = Capabilities::default();
@@ -85,6 +118,27 @@ impl MockBackend {
             fail_applies: 0,
             fail_after: 0,
             applied: Vec::new(),
+            unplugged: Vec::new(),
+            generation: 0,
+        }
+    }
+
+    /// Disconnects a display, as if its cable were pulled.
+    pub fn unplug(&mut self, id: &DisplayId) {
+        if let Ok(index) = self.index(id) {
+            let display = self.displays.remove(index);
+            let caps = self.caps.remove(index);
+            self.unplugged.push((display, caps));
+            self.generation += 1;
+        }
+    }
+
+    /// Reconnects every unplugged display, with the settings it had.
+    pub fn plug_all(&mut self) {
+        for (display, caps) in self.unplugged.drain(..) {
+            self.displays.push(display);
+            self.caps.push(caps);
+            self.generation += 1;
         }
     }
 
@@ -134,6 +188,10 @@ impl DisplayBackend for MockBackend {
         Ok(self.caps[self.index(id)?])
     }
 
+    fn fingerprint(&self) -> Option<u64> {
+        Some(self.generation)
+    }
+
     fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
         self.applied.push(config.clone());
         config.validate(&self.displays)?;
@@ -145,6 +203,7 @@ impl DisplayBackend for MockBackend {
             self.fail_applies = self.fail_applies.saturating_sub(1);
             fail
         };
+        self.generation += 1;
         for entry in &config.displays {
             let index = self.index(&entry.id)?;
             let display = &mut self.displays[index];
@@ -153,6 +212,11 @@ impl DisplayBackend for MockBackend {
             if let (Some(scale), Some(desktop)) = (entry.desktop_scale, &mut display.desktop_scale)
             {
                 desktop.current = scale;
+            }
+            if let (Some(profile), Some(profiles)) =
+                (&entry.color_profile, &mut display.color_profiles)
+            {
+                profiles.current = profile.clone();
             }
             if fail {
                 return Err(Error(format!("mock failure after changing {}", entry.id)));
@@ -190,6 +254,7 @@ mod tests {
                     mode: Some(target),
                     rotation: Some(Rotation::Deg90),
                     desktop_scale: None,
+                    color_profile: Some("calibrated.icc".into()),
                 },
                 monitor,
                 &backend.capabilities(&monitor.id).unwrap(),
@@ -199,6 +264,10 @@ mod tests {
         let after = &backend.displays().unwrap()[1];
         assert_eq!(after.current, Some(target));
         assert_eq!(after.rotation, Rotation::Deg90);
+        assert_eq!(
+            after.color_profiles.as_ref().unwrap().current,
+            "calibrated.icc"
+        );
     }
 
     #[test]
@@ -223,6 +292,21 @@ mod tests {
         let monitor = &backend.displays().unwrap()[1];
         assert_eq!(monitor.desktop_scale.as_ref().unwrap().current, 1.25);
         assert!(monitor.modes.iter().all(|m| m.scale() == 1.0));
+    }
+
+    #[test]
+    fn unplug_and_plug_change_the_fingerprint() {
+        let mut backend = MockBackend::new();
+        let start = backend.fingerprint();
+        let monitor = backend.displays().unwrap()[1].clone();
+        backend.unplug(&monitor.id);
+        assert_eq!(backend.displays().unwrap().len(), 1);
+        assert!(backend.capabilities(&monitor.id).is_err());
+        let unplugged = backend.fingerprint();
+        assert_ne!(unplugged, start);
+        backend.plug_all();
+        assert_eq!(backend.displays().unwrap()[1], monitor);
+        assert_ne!(backend.fingerprint(), unplugged);
     }
 
     #[test]

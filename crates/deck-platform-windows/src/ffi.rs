@@ -1,24 +1,40 @@
-//! Win32 calls. Settings are changed with ChangeDisplaySettingsEx (W2).
+//! Win32 calls. Settings are changed with ChangeDisplaySettingsEx (W2),
+//! colour profiles with the WCS display association calls (W4).
 
-use deck_core::{Capabilities, Configuration, DesktopScale, Display, DisplayId, Setting, Support};
+use deck_core::{
+    Capabilities, ColorProfile, ColorProfiles, Configuration, DesktopScale, Display, DisplayId,
+    Setting, Support,
+};
 use deck_platform::{DisplayBackend, Error};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows::Win32::Foundation::{
+    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HLOCAL,
+};
 use windows::Win32::Graphics::Gdi::{
     ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_NORESET, CDS_TEST, CDS_TYPE,
     CDS_UPDATEREGISTRY, DEVMODEW, DEVMODE_DISPLAY_ORIENTATION, DISP_CHANGE, DISP_CHANGE_SUCCESSFUL,
     DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH,
     ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
 };
+use windows::Win32::UI::ColorSystem::{
+    ColorProfileAddDisplayAssociation, ColorProfileGetDisplayDefault, ColorProfileGetDisplayList,
+    ColorProfileGetDisplayUserScope, ColorProfileRemoveDisplayAssociation,
+    ColorProfileSetDisplayDefaultAssociation, EnumColorProfilesW, GetColorDirectoryW,
+    CPST_STANDARD_DISPLAY_COLOR_MODE, CPT_ICC, ENUMTYPEW, ENUM_TYPE_VERSION, ET_CLASS,
+    WCS_PROFILE_MANAGEMENT_SCOPE,
+};
 
 use crate::modes::{self, RawMode};
+use crate::profiles;
 
 pub struct WindowsBackend;
 
@@ -47,7 +63,6 @@ impl DisplayBackend for WindowsBackend {
             .iter()
             .find(|p| identify(p).is_ok_and(|i| &i.id == id))
             .ok_or_else(|| Error(format!("unknown display {id}")))?;
-        // Colour profiles are W4.
         let mut caps = Capabilities::default();
         caps.set(Setting::Resolution, Support::Supported)
             .set(Setting::RefreshRate, Support::Supported)
@@ -55,12 +70,69 @@ impl DisplayBackend for WindowsBackend {
         if desktop_scale(path).is_some() {
             caps.set(Setting::Scale, Support::Unofficial);
         }
+        if color_profiles(path).is_some() {
+            caps.set(Setting::ColorProfile, Support::Supported);
+        }
         Ok(caps)
+    }
+
+    /// Hashes what QueryDisplayConfig reports (which monitors, on which
+    /// connectors, with what mode, position and rotation) plus the desktop
+    /// scale. Measured at under 0.1 ms, against about 300 ms for `displays`,
+    /// because no mode list or colour profile is read.
+    fn fingerprint(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+
+        let (paths, infos) = query().ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for path in &paths {
+            let (source, target) = (&path.sourceInfo, &path.targetInfo);
+            identify(path).ok().map(|i| i.id).hash(&mut hasher);
+            (
+                source.adapterId.LowPart,
+                source.adapterId.HighPart,
+                source.id,
+            )
+                .hash(&mut hasher);
+            (
+                target.adapterId.LowPart,
+                target.adapterId.HighPart,
+                target.id,
+            )
+                .hash(&mut hasher);
+            (
+                target.rotation.0,
+                target.scaling.0,
+                target.outputTechnology.0,
+            )
+                .hash(&mut hasher);
+            (target.refreshRate.Numerator, target.refreshRate.Denominator).hash(&mut hasher);
+            path.flags.hash(&mut hasher);
+            desktop_scale(path)
+                .map(|s| s.current.to_bits())
+                .hash(&mut hasher);
+        }
+        for info in &infos {
+            (info.infoType.0, info.id, info.adapterId.LowPart).hash(&mut hasher);
+            if info.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                // SAFETY: infoType says the union holds a source mode.
+                let mode = unsafe { info.Anonymous.sourceMode };
+                (mode.width, mode.height, mode.pixelFormat.0).hash(&mut hasher);
+                (mode.position.x, mode.position.y).hash(&mut hasher);
+            } else if info.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET {
+                // SAFETY: infoType says the union holds a target mode.
+                let signal = unsafe { info.Anonymous.targetMode.targetVideoSignalInfo };
+                (signal.activeSize.cx, signal.activeSize.cy).hash(&mut hasher);
+                (signal.vSyncFreq.Numerator, signal.vSyncFreq.Denominator).hash(&mut hasher);
+            }
+        }
+        Some(hasher.finish())
     }
 
     /// Tests every changed display first, then stores them all and switches
     /// in one step, so a mode Windows refuses changes nothing. Desktop scale
-    /// is set afterwards, as what Windows offers depends on the mode.
+    /// is set afterwards, as what Windows offers depends on the mode, and the
+    /// colour profile last.
     fn apply(&mut self, config: &Configuration) -> Result<(), Error> {
         let displays = self.displays()?;
         config.validate(&displays)?;
@@ -127,6 +199,20 @@ impl DisplayBackend for WindowsBackend {
                 continue;
             }
             set_desktop_scale(&entry.id, scale)?;
+        }
+
+        for entry in &config.displays {
+            let Some(profile) = &entry.color_profile else {
+                continue;
+            };
+            let display = displays.iter().find(|d| d.id == entry.id);
+            if display
+                .and_then(|d| d.color_profiles.as_ref())
+                .is_some_and(|p| &p.current == profile)
+            {
+                continue;
+            }
+            set_color_profile(&find_path(&entry.id)?, profile)?;
         }
         Ok(())
     }
@@ -267,6 +353,7 @@ fn read(
         current: Some(modes::convert(&current)),
         modes: modes::clean(&raw, &current),
         desktop_scale: desktop_scale(path),
+        color_profiles: color_profiles(path),
     })
 }
 
@@ -465,11 +552,247 @@ fn set_desktop_scale(id: &DisplayId, _scale: f64) -> Result<(), Error> {
     )))
 }
 
-#[cfg(feature = "unofficial")]
 fn find_path(id: &DisplayId) -> Result<DISPLAYCONFIG_PATH_INFO, Error> {
     let (paths, _) = query()?;
     paths
         .into_iter()
         .find(|p| identify(p).is_ok_and(|i| &i.id == id))
         .ok_or_else(|| Error(format!("unknown display {id}")))
+}
+
+/// Whether Windows shows this display in advanced colour (HDR). Its profiles
+/// are then a separate set, which this backend does not handle yet.
+fn advanced_color(path: &DISPLAYCONFIG_PATH_INFO) -> bool {
+    let mut request = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            path.targetInfo.adapterId,
+            path.targetInfo.id,
+        ),
+        ..Default::default()
+    };
+    // SAFETY: the header's size matches the struct it starts.
+    let status = unsafe { DisplayConfigGetDeviceInfo(&mut request.header) };
+    // SAFETY: both union members are the same u32. Bit 1 is advancedColorEnabled.
+    status == 0 && unsafe { request.Anonymous.value } & 0b10 != 0
+}
+
+/// The display's associated standard (SDR) colour profiles and the default.
+/// `None` in advanced colour, or when Windows reports no default.
+fn color_profiles(path: &DISPLAYCONFIG_PATH_INFO) -> Option<ColorProfiles> {
+    read_color_profiles(path).ok()
+}
+
+/// A display's name and its colour profiles, or why they cannot be read.
+pub type ColorReport = (String, Result<ColorProfiles, String>);
+
+impl WindowsBackend {
+    /// Each display's colour profiles, or why they cannot be read (W4 checks).
+    pub fn color_report(&self) -> Result<Vec<ColorReport>, Error> {
+        let (paths, _) = query()?;
+        Ok(paths
+            .iter()
+            .map(|path| {
+                let name = identify(path).map_or_else(|e| e.0, |i| i.name);
+                (name, read_color_profiles(path))
+            })
+            .collect())
+    }
+}
+
+fn read_color_profiles(path: &DISPLAYCONFIG_PATH_INFO) -> Result<ColorProfiles, String> {
+    if advanced_color(path) {
+        return Err("advanced colour (HDR) is on; only SDR profiles are handled".into());
+    }
+    let scope = profile_scope(path)?;
+    let associated = associated_profiles(path, scope)?;
+    let default = default_profile(path, scope)?;
+    let installed = installed_monitor_profiles();
+    let (current, ids) = profiles::choices(default.as_deref(), &associated, &installed);
+
+    let directory = color_directory();
+    let offered = ids
+        .into_iter()
+        .map(|id| ColorProfile {
+            name: if id == profiles::NONE {
+                profiles::NONE_NAME.into()
+            } else {
+                profile_name(directory.as_deref(), &id)
+            },
+            id,
+        })
+        .collect();
+    Ok(ColorProfiles { current, offered })
+}
+
+/// Whether Windows uses system-wide or per-user associations for this
+/// display; Settings reads and writes the same scope.
+fn profile_scope(path: &DISPLAYCONFIG_PATH_INFO) -> Result<WCS_PROFILE_MANAGEMENT_SCOPE, String> {
+    // SAFETY: plain values in, one value out.
+    unsafe { ColorProfileGetDisplayUserScope(path.targetInfo.adapterId, path.sourceInfo.id) }
+        .map_err(|e| format!("reading the colour profile scope failed: {e}"))
+}
+
+/// The default standard (SDR) profile, or `None` when none is associated.
+fn default_profile(
+    path: &DISPLAYCONFIG_PATH_INFO,
+    scope: WCS_PROFILE_MANAGEMENT_SCOPE,
+) -> Result<Option<String>, String> {
+    // SAFETY: Windows allocates the name; it is copied, then freed once.
+    unsafe {
+        let name = match ColorProfileGetDisplayDefault(
+            scope,
+            path.targetInfo.adapterId,
+            path.sourceInfo.id,
+            CPT_ICC,
+            CPST_STANDARD_DISPLAY_COLOR_MODE,
+        ) {
+            Ok(name) => name,
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(None),
+            Err(e) => return Err(format!("reading the default colour profile failed: {e}")),
+        };
+        let text = name.to_string();
+        let _ = LocalFree(Some(HLOCAL(name.0.cast())));
+        text.map(Some)
+            .map_err(|e| format!("bad colour profile name: {e}"))
+    }
+}
+
+/// Profiles associated with the display, in Windows' order.
+fn associated_profiles(
+    path: &DISPLAYCONFIG_PATH_INFO,
+    scope: WCS_PROFILE_MANAGEMENT_SCOPE,
+) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let mut list: *mut windows::core::PWSTR = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: Windows allocates the array in one block of `count` pointers
+    // followed by the strings; it is read, then freed once.
+    unsafe {
+        ColorProfileGetDisplayList(
+            scope,
+            path.targetInfo.adapterId,
+            path.sourceInfo.id,
+            &mut list,
+            &mut count,
+        )
+        .map_err(|e| format!("listing colour profiles failed: {e}"))?;
+        if !list.is_null() {
+            for name in std::slice::from_raw_parts(list, count as usize) {
+                if let Ok(text) = name.to_string() {
+                    names.push(text);
+                }
+            }
+            let _ = LocalFree(Some(HLOCAL(list.cast())));
+        }
+    }
+    Ok(names)
+}
+
+/// Installed ICC profiles of the monitor class, as file names.
+/// (The class filter does not exclude WCS files, so they are removed here.)
+fn installed_monitor_profiles() -> Vec<String> {
+    /// The ICC class signature 'mntr'.
+    const CLASS_MONITOR: u32 = u32::from_be_bytes(*b"mntr");
+    let filter = ENUMTYPEW {
+        dwSize: std::mem::size_of::<ENUMTYPEW>() as u32,
+        dwVersion: ENUM_TYPE_VERSION,
+        dwFields: ET_CLASS,
+        dwClass: CLASS_MONITOR,
+        ..Default::default()
+    };
+    let mut size = 0u32;
+    // SAFETY: the first call only asks for the size; the second gets a
+    // buffer of that many bytes.
+    unsafe {
+        let _ = EnumColorProfilesW(PCWSTR::null(), &filter, None, &mut size, None);
+        if size == 0 {
+            return Vec::new();
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        if !EnumColorProfilesW(
+            PCWSTR::null(),
+            &filter,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut size,
+            None,
+        )
+        .as_bool()
+        {
+            return Vec::new();
+        }
+        let mut names = profiles::multi_sz(&buffer);
+        names.retain(|n| profiles::is_icc(n));
+        names
+    }
+}
+
+fn set_color_profile(path: &DISPLAYCONFIG_PATH_INFO, profile: &str) -> Result<(), Error> {
+    let scope = profile_scope(path).map_err(Error)?;
+    let associated = associated_profiles(path, scope).map_err(Error)?;
+    let (adapter, source) = (path.targetInfo.adapterId, path.sourceInfo.id);
+    for step in profiles::steps(profile, &associated) {
+        // SAFETY: each name is NUL-terminated and outlives its call.
+        let result = unsafe {
+            match &step {
+                profiles::Step::SetDefault(name) => ColorProfileSetDisplayDefaultAssociation(
+                    scope,
+                    PCWSTR(wide(name).as_ptr()),
+                    CPT_ICC,
+                    CPST_STANDARD_DISPLAY_COLOR_MODE,
+                    adapter,
+                    source,
+                ),
+                profiles::Step::Add(name) => ColorProfileAddDisplayAssociation(
+                    scope,
+                    PCWSTR(wide(name).as_ptr()),
+                    adapter,
+                    source,
+                    true,
+                    false,
+                ),
+                profiles::Step::Remove(name) => ColorProfileRemoveDisplayAssociation(
+                    scope,
+                    PCWSTR(wide(name).as_ptr()),
+                    adapter,
+                    source,
+                    false,
+                ),
+            }
+        };
+        result.map_err(|e| Error(format!("colour profile change {step:?} failed: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Where Windows keeps installed profiles (…\spool\drivers\color).
+fn color_directory() -> Option<std::path::PathBuf> {
+    let mut buffer = [0u16; 260];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    // SAFETY: `size` is the buffer's size in bytes.
+    let ok = unsafe {
+        GetColorDirectoryW(
+            PCWSTR::null(),
+            Some(windows::core::PWSTR(buffer.as_mut_ptr())),
+            &mut size,
+        )
+    };
+    ok.as_bool().then(|| utf16(&buffer).into())
+}
+
+/// The description inside the profile file, else the file name without
+/// its extension.
+fn profile_name(directory: Option<&std::path::Path>, id: &str) -> String {
+    let file = std::path::Path::new(id);
+    let path = match directory {
+        Some(directory) if file.is_relative() => directory.join(file),
+        _ => file.to_path_buf(),
+    };
+    std::fs::read(&path)
+        .ok()
+        .and_then(|data| crate::icc::description(&data))
+        .unwrap_or_else(|| {
+            file.file_stem()
+                .map_or(id.to_string(), |s| s.to_string_lossy().into_owned())
+        })
 }

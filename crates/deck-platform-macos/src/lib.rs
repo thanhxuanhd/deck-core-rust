@@ -122,6 +122,8 @@ fn read(id: u32) -> Display {
             modes: read_all_modes(id),
             // macOS scale is part of each mode.
             desktop_scale: None,
+            // ColorSync profiles are M7.
+            color_profiles: None,
         }
     }
 }

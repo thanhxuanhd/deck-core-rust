@@ -1,0 +1,11 @@
+[package]
+name = "deck-layouts"
+description = "Saved layouts: every display's settings under a name (R1)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -39,6 +39,16 @@ pub trait DisplayBackend {
         Ok(Configuration::from_displays(&self.displays()?)?)
     }
 
+    /// A value that changes when a display is connected or disconnected, or
+    /// its mode, position or rotation changes. Much cheaper than
+    /// [`displays`](Self::displays), so callers can poll it and read
+    /// displays again only when it changes. Settings outside the mode (scale,
+    /// colour profile) may change without it. `None` when the backend has no
+    /// cheap check or it failed; callers then reload only when asked.
+    fn fingerprint(&self) -> Option<u64> {
+        None
+    }
+
     /// Applies `config`. Displays it does not mention are left alone.
     /// On error the state may be partly changed; callers restore a snapshot.
     fn apply(&mut self, config: &Configuration) -> Result<(), Error>;

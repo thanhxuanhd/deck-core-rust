@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use deck_core::{Rotation, Setting, Support};
 use eframe::egui;
 
-use crate::model::Model;
+use crate::model::{Model, CHECK_EVERY};
 
 pub fn draw(ui: &mut egui::Ui, model: &mut Model, now: Instant) {
     model.tick(now);
@@ -21,6 +21,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut Model, now: Instant) {
         // Keep the countdown moving without input.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
+    // Wake up to notice displays being plugged in or out.
+    ui.ctx().request_repaint_after(CHECK_EVERY);
 }
 
 fn picker(ui: &mut egui::Ui, model: &mut Model) {
@@ -38,6 +40,50 @@ fn picker(ui: &mut egui::Ui, model: &mut Model) {
     if ui.button("Refresh").clicked() {
         model.reload();
     }
+    if model.has_layouts() {
+        ui.separator();
+        layouts(ui, model);
+    }
+}
+
+/// Saved layouts: restore or delete each, and save the current settings.
+fn layouts(ui: &mut egui::Ui, model: &mut Model) {
+    ui.heading("Layouts");
+    let names: Vec<String> = model.layouts().iter().map(|l| l.name.clone()).collect();
+    if names.is_empty() {
+        ui.weak("None saved yet.");
+    }
+    for name in names {
+        ui.horizontal(|ui| {
+            ui.label(&name);
+            if ui
+                .add_enabled(!model.is_pending(), egui::Button::new("Restore"))
+                .on_hover_text("Apply this layout, with time to keep or revert it")
+                .clicked()
+            {
+                model.apply_layout(&name);
+            }
+            if ui.button("Delete").clicked() {
+                model.delete_layout(&name);
+            }
+        });
+    }
+    ui.add_space(4.0);
+    let label = ui.label("Save current settings as").id;
+    ui.horizontal(|ui| {
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut model.layout_name)
+                    .hint_text("Layout name")
+                    .desired_width(120.0),
+            )
+            .labelled_by(label);
+        let ready = !model.layout_name.trim().is_empty();
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui.add_enabled(ready, egui::Button::new("Save")).clicked() || (ready && enter) {
+            model.save_layout();
+        }
+    });
 }
 
 fn settings(ui: &mut egui::Ui, model: &mut Model) {
@@ -130,6 +176,31 @@ fn settings(ui: &mut egui::Ui, model: &mut Model) {
                 });
                 if chosen != model.draft_rotation() {
                     model.set_rotation(chosen);
+                }
+            });
+            let profiles = model.color_profiles();
+            let support = if profiles.is_empty() {
+                Support::Unavailable
+            } else {
+                caps.get(Setting::ColorProfile)
+            };
+            row(ui, "Colour profile", support, |ui, label| {
+                let current = model.draft_color_profile().unwrap_or_default().to_string();
+                let name = |id: &str| {
+                    profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map_or(id.to_string(), |p| p.name.clone())
+                };
+                let mut chosen = current.clone();
+                combo(ui, label, name(&chosen), |ui| {
+                    for p in &profiles {
+                        ui.selectable_value(&mut chosen, p.id.clone(), &p.name)
+                            .on_hover_text(&p.id);
+                    }
+                });
+                if chosen != current {
+                    model.set_color_profile(&chosen);
                 }
             });
         });
@@ -265,6 +336,7 @@ mod tests {
         harness.get_by_label("Resolution");
         harness.get_by_label("Refresh rate");
         harness.get_by_label("Rotation");
+        harness.get_by_label("Colour profile");
     }
 
     #[test]
@@ -279,6 +351,42 @@ mod tests {
         harness.run();
         assert!(harness.state().countdown(Instant::now()).is_none());
         assert_eq!(harness.state().message.as_deref(), Some("Changes kept."));
+    }
+
+    #[test]
+    fn layouts_save_and_restore_from_the_window() {
+        let dir = std::env::temp_dir().join(format!("deck-app-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = deck_layouts::Store::new(dir.join("layouts.json"));
+        let model = Model::with_store(Box::new(MockBackend::new()), Some(store));
+        let mut harness = Harness::new_ui_state(
+            |ui, model: &mut Model| draw(ui, model, Instant::now()),
+            model,
+        );
+        harness.get_by_label("None saved yet.");
+        harness.get_by_label("Save current settings as").click();
+        harness.state_mut().layout_name = "Desk".into();
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert_eq!(harness.state().layouts().len(), 1);
+        harness.get_by_label("Desk");
+
+        // Restoring the settings the displays already have changes nothing.
+        harness.get_by_label("Restore").click();
+        harness.run();
+        assert!(!harness.state().is_pending());
+        assert!(harness
+            .state()
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("already match"));
+
+        harness.get_by_label("Delete").click();
+        harness.run();
+        assert!(harness.state().layouts().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

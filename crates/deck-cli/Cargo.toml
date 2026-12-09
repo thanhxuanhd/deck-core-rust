@@ -7,4 +7,5 @@ publish.workspace = true
 [dependencies]
 deck-backends = { path = "../deck-backends" }
 deck-core = { path = "../deck-core" }
+deck-layouts = { path = "../deck-layouts" }
 deck-platform = { path = "../deck-platform" }

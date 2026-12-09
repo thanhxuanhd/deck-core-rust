@@ -7,8 +7,13 @@ publish.workspace = true
 [dependencies]
 deck-backends = { path = "../deck-backends" }
 deck-core = { path = "../deck-core" }
+deck-layouts = { path = "../deck-layouts" }
 deck-platform = { path = "../deck-platform" }
 eframe = "0.38"
 
 [dev-dependencies]
 egui_kittest = "0.38"
+
+# The tray needs GTK on Linux; it comes with the Linux backend (L-track).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.28"

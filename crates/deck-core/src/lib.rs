@@ -20,6 +20,31 @@ pub struct DesktopScale {
     pub offered: Vec<f64>,
 }
 
+/// An ICC colour profile a display can use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorProfile {
+    /// What the backend uses to find the profile again: a file name on
+    /// Windows. Stable across runs.
+    pub id: String,
+    /// The profile's own description, or its file name if it has none.
+    pub name: String,
+}
+
+/// The colour profiles associated with a display and the one in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorProfiles {
+    /// [`ColorProfile::id`] of the profile in use. Always one of `offered`.
+    pub current: String,
+    /// The profiles the display can switch between, in the OS's order.
+    pub offered: Vec<ColorProfile>,
+}
+
+impl ColorProfiles {
+    pub fn get(&self, id: &str) -> Option<&ColorProfile> {
+        self.offered.iter().find(|p| p.id == id)
+    }
+}
+
 /// One display mode.
 ///
 /// Sizes are always **unrotated**: the mode as the panel reports it with
@@ -100,7 +125,7 @@ impl Rotation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Display {
     pub id: DisplayId,
     pub name: String,
@@ -113,6 +138,8 @@ pub struct Display {
     pub modes: Vec<Mode>,
     /// `Some` where scale is a separate setting; see [`DesktopScale`].
     pub desktop_scale: Option<DesktopScale>,
+    /// `Some` where the backend can tell which colour profile is in use.
+    pub color_profiles: Option<ColorProfiles>,
 }
 
 /// Pixels per inch from the diagonal, so it is unaffected by rotation.

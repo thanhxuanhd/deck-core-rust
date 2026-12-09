@@ -5,8 +5,9 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use args::{Args, Command, SetArgs};
-use deck_core::{ppi, Change, Display, Mode, Setting, Support};
+use args::{Args, Command, LayoutCommand, SetArgs};
+use deck_core::{ppi, Change, Configuration, Display, DisplaySettings, Mode, Setting, Support};
+use deck_layouts::{Layout, Store};
 use deck_platform::{apply_with_confirm, Answer, DisplayBackend, Error, Outcome, REVERT_AFTER};
 
 fn describe(mode: &Mode) -> String {
@@ -74,6 +75,18 @@ fn print(backend: &dyn DisplayBackend, number: usize, display: &Display, show_mo
             offered.join(", ")
         );
     }
+    if let Some(profiles) = &display.color_profiles {
+        let name = |id: &str| profiles.get(id).map_or(id, |p| p.name.as_str()).to_string();
+        println!("  colour profile: {}", name(&profiles.current));
+        if profiles.offered.len() > 1 {
+            let others: Vec<String> = profiles
+                .offered
+                .iter()
+                .map(|p| format!("{} ({})", p.name, p.id))
+                .collect();
+            println!("    offered: {}", others.join("; "));
+        }
+    }
     println!("  can change: {}", changeable(backend, display));
     if show_modes {
         println!("  modes:");
@@ -124,6 +137,7 @@ fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
         mode,
         rotation: set.rotation,
         desktop_scale: args::desktop_scale(display, set).map_err(Error)?,
+        color_profile: args::color_profile(display, set).map_err(Error)?,
     };
     let caps = backend.capabilities(&display.id)?;
     let before = backend.snapshot()?;
@@ -133,28 +147,44 @@ fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
         return Ok(());
     }
 
-    let (old, new) = (before.get(&display.id), after.get(&display.id));
-    if let (Some(old), Some(new)) = (old, new) {
-        println!("{}:", display.name);
-        let scale = |s: Option<f64>| {
-            s.map_or(String::new(), |s| {
-                format!(", desktop scale {:.0}%", s * 100.0)
-            })
-        };
-        println!(
-            "  from {} rotation {}{}",
-            describe(&old.mode),
-            old.rotation.degrees(),
-            scale(old.desktop_scale)
-        );
-        println!(
-            "  to   {} rotation {}{}",
-            describe(&new.mode),
-            new.rotation.degrees(),
-            scale(new.desktop_scale)
-        );
+    print_changes(&displays, &before, &after);
+    confirm(backend, &after)
+}
+
+/// Settings of one display on one line, with profile names where known.
+fn settings_text(display: Option<&Display>, settings: &DisplaySettings) -> String {
+    let mut text = format!(
+        "{} rotation {}",
+        describe(&settings.mode),
+        settings.rotation.degrees()
+    );
+    if let Some(scale) = settings.desktop_scale {
+        text += &format!(", desktop scale {:.0}%", scale * 100.0);
     }
-    let outcome = apply_with_confirm(backend, &after, REVERT_AFTER, ask)?;
+    if let Some(id) = settings.color_profile.as_deref() {
+        let profiles = display.and_then(|d| d.color_profiles.as_ref());
+        let name = profiles.and_then(|ps| ps.get(id)).map_or(id, |p| &p.name);
+        text += &format!(", colour profile {name}");
+    }
+    text
+}
+
+/// "from ... to ..." for every display whose settings differ.
+fn print_changes(displays: &[Display], before: &Configuration, after: &Configuration) {
+    for new in &after.displays {
+        let Some(old) = before.get(&new.id).filter(|old| *old != new) else {
+            continue;
+        };
+        let display = displays.iter().find(|d| d.id == new.id);
+        println!("{}:", display.map_or(new.id.as_str(), |d| &d.name));
+        println!("  from {}", settings_text(display, old));
+        println!("  to   {}", settings_text(display, new));
+    }
+}
+
+/// Applies `config` and asks whether to keep it.
+fn confirm(backend: &mut dyn DisplayBackend, config: &Configuration) -> Result<(), Error> {
+    let outcome = apply_with_confirm(backend, config, REVERT_AFTER, ask)?;
     println!(
         "{}",
         match outcome {
@@ -163,6 +193,70 @@ fn set(backend: &mut dyn DisplayBackend, set: &SetArgs) -> Result<(), Error> {
             Outcome::TimedOut => "No answer in time; previous settings restored.",
         }
     );
+    Ok(())
+}
+
+fn layout(
+    backend: &mut dyn DisplayBackend,
+    store: &Store,
+    command: &LayoutCommand,
+) -> Result<(), Error> {
+    let error = |e: deck_layouts::Error| Error(e.0);
+    match command {
+        LayoutCommand::List => {
+            let layouts = store.load().map_err(error)?;
+            if layouts.is_empty() {
+                println!("No layouts saved. Save one with: deck-cli layout save NAME");
+                return Ok(());
+            }
+            let displays = backend.displays().unwrap_or_default();
+            for layout in layouts {
+                println!("{}", layout.name);
+                for saved in &layout.displays {
+                    let display = displays.iter().find(|d| d.id == saved.settings.id);
+                    let note = if display.is_some() {
+                        ""
+                    } else {
+                        " (not connected)"
+                    };
+                    println!(
+                        "  {}{note}: {}",
+                        saved.name,
+                        settings_text(display, &saved.settings)
+                    );
+                }
+            }
+            println!("({})", store.path().display());
+        }
+        LayoutCommand::Save(name) => {
+            let layout = Layout::capture(name, &backend.displays()?).map_err(error)?;
+            let (name, count) = (layout.name.clone(), layout.displays.len());
+            let replaced = store.put(layout).map_err(error)?;
+            let verb = if replaced { "Replaced" } else { "Saved" };
+            let plural = if count == 1 { "" } else { "s" };
+            println!("{verb} layout {name:?} ({count} display{plural}).");
+        }
+        LayoutCommand::Apply(name) => {
+            let layout = store.get(name).map_err(error)?;
+            let displays = backend.displays()?;
+            let before = backend.snapshot()?;
+            let caps = |id: &deck_core::DisplayId| backend.capabilities(id).unwrap_or_default();
+            let plan = layout.plan(&displays, &before, caps).map_err(error)?;
+            for name in &plan.missing {
+                println!("Skipping {name}: not connected.");
+            }
+            if plan.config == before {
+                println!("The displays already match layout {:?}.", layout.name);
+                return Ok(());
+            }
+            print_changes(&displays, &before, &plan.config);
+            confirm(backend, &plan.config)?;
+        }
+        LayoutCommand::Delete(name) => {
+            let removed = store.remove(name).map_err(error)?;
+            println!("Deleted layout {:?}.", removed.name);
+        }
+    }
     Ok(())
 }
 
@@ -177,6 +271,9 @@ fn main() -> ExitCode {
     let result = deck_backends::backend(mock).and_then(|mut backend| match &command {
         Command::List { modes } => list(backend.as_ref(), *modes),
         Command::Set(args) => set(backend.as_mut(), args),
+        Command::Layout(command) => Store::default_location(mock)
+            .map_err(|e| Error(e.0))
+            .and_then(|store| layout(backend.as_mut(), &store, command)),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

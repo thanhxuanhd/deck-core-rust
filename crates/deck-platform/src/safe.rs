@@ -68,7 +68,7 @@ impl PendingApply {
     ) -> Result<Self, Error> {
         let previous = backend.snapshot()?;
         if let Err(error) = backend.apply(config) {
-            return Err(match backend.apply(&previous) {
+            return Err(match restore_connected(backend, &previous) {
                 Ok(()) => Error(format!("{error}; previous settings restored")),
                 Err(restore) => Error(format!(
                     "{error}; restoring previous settings also failed: {restore}"
@@ -130,7 +130,7 @@ impl PendingApply {
         outcome: Outcome,
         now: Instant,
     ) -> Result<Outcome, RevertFailed> {
-        match backend.apply(&self.previous) {
+        match restore_connected(backend, &self.previous) {
             Ok(()) => Ok(outcome),
             Err(error) => {
                 self.reverting = Some(outcome);
@@ -142,6 +142,23 @@ impl PendingApply {
             }
         }
     }
+}
+
+/// Applies `previous` to the displays that are still connected. One that
+/// was unplugged meanwhile cannot be restored and must not block the others.
+/// If the displays cannot be listed, all of `previous` is tried.
+fn restore_connected(
+    backend: &mut dyn DisplayBackend,
+    previous: &Configuration,
+) -> Result<(), Error> {
+    let mut connected = previous.clone();
+    if let Ok(displays) = backend.displays() {
+        connected.retain_connected(&displays);
+        if connected.displays.is_empty() {
+            return Ok(());
+        }
+    }
+    backend.apply(&connected)
 }
 
 /// Applies `config`, then calls `ask` with the time allowed to answer.
@@ -298,6 +315,32 @@ mod tests {
         let outcome = pending.poll(&mut backend, now + RETRY_AFTER).unwrap();
         assert!(matches!(outcome, Ok(Outcome::Reverted)));
         assert_eq!(backend.snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn revert_skips_a_display_unplugged_meanwhile() {
+        let (mut backend, before, mut target) = setup();
+        // Change both displays, then unplug the monitor before answering.
+        target.displays[0].mode = backend.displays().unwrap()[0].modes[1];
+        let pending = PendingApply::start(&mut backend, &target, REVERT_AFTER).unwrap();
+        let monitor = before.displays[1].id.clone();
+        backend.unplug(&monitor);
+        assert_eq!(pending.revert(&mut backend).unwrap(), Outcome::Reverted);
+        let after = backend.snapshot().unwrap();
+        assert_eq!(after.displays.len(), 1);
+        assert_eq!(after.displays[0], before.displays[0]);
+    }
+
+    #[test]
+    fn revert_with_every_changed_display_gone_succeeds() {
+        let (mut backend, before, target) = setup();
+        let pending = PendingApply::start(&mut backend, &target, REVERT_AFTER).unwrap();
+        for entry in &before.displays {
+            backend.unplug(&entry.id);
+        }
+        let applied = backend.applied.len();
+        assert_eq!(pending.revert(&mut backend).unwrap(), Outcome::Reverted);
+        assert_eq!(backend.applied.len(), applied, "nothing left to apply");
     }
 
     #[test]

@@ -12,6 +12,9 @@ pub struct DisplaySettings {
     pub rotation: Rotation,
     /// `None` where the display has no [`DesktopScale`](crate::DesktopScale).
     pub desktop_scale: Option<f64>,
+    /// [`ColorProfile::id`](crate::ColorProfile::id) of the profile to use;
+    /// `None` where the display reports no [`ColorProfiles`](crate::ColorProfiles).
+    pub color_profile: Option<String>,
 }
 
 /// Settings for every display. A snapshot of the current state, or a target.
@@ -27,6 +30,8 @@ pub struct Change {
     pub mode: Option<Mode>,
     pub rotation: Option<Rotation>,
     pub desktop_scale: Option<f64>,
+    /// A [`ColorProfile::id`](crate::ColorProfile::id).
+    pub color_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +44,8 @@ pub enum Invalid {
     UnsupportedMode(DisplayId, Mode),
     /// The desktop scale is not one the display offers.
     UnsupportedScale(DisplayId, f64),
+    /// The colour profile is not one associated with the display.
+    UnsupportedProfile(DisplayId, String),
     /// The backend cannot change this setting on this display.
     Unavailable(DisplayId, Setting),
 }
@@ -60,6 +67,9 @@ impl fmt::Display for Invalid {
                     "display {id} does not offer scale {:.0} %",
                     scale * 100.0
                 )
+            }
+            Invalid::UnsupportedProfile(id, profile) => {
+                write!(f, "display {id} has no colour profile {profile:?}")
             }
             Invalid::Unavailable(id, setting) => {
                 write!(f, "{setting:?} cannot be changed on display {id}")
@@ -83,6 +93,7 @@ impl Configuration {
                         .ok_or_else(|| Invalid::NoCurrentMode(display.id.clone()))?,
                     rotation: display.rotation,
                     desktop_scale: display.desktop_scale.as_ref().map(|s| s.current),
+                    color_profile: display.color_profiles.as_ref().map(|p| p.current.clone()),
                 })
             })
             .collect::<Result<_, Invalid>>()?;
@@ -91,6 +102,20 @@ impl Configuration {
 
     pub fn get(&self, id: &DisplayId) -> Option<&DisplaySettings> {
         self.displays.iter().find(|entry| &entry.id == id)
+    }
+
+    /// Drops the entries of displays that are not in `displays`, such as one
+    /// unplugged since this snapshot was taken, and returns their ids.
+    pub fn retain_connected(&mut self, displays: &[Display]) -> Vec<DisplayId> {
+        let mut gone = Vec::new();
+        self.displays.retain(|entry| {
+            let connected = displays.iter().any(|d| d.id == entry.id);
+            if !connected {
+                gone.push(entry.id.clone());
+            }
+            connected
+        });
+        gone
     }
 
     /// Checks that every entry names a known display, once, with one of its modes.
@@ -109,6 +134,14 @@ impl Configuration {
             if let Some(scale) = entry.desktop_scale {
                 if !offers(display, scale) {
                     return Err(Invalid::UnsupportedScale(entry.id.clone(), scale));
+                }
+            }
+            if let Some(profile) = &entry.color_profile {
+                if !offers_profile(display, profile) {
+                    return Err(Invalid::UnsupportedProfile(
+                        entry.id.clone(),
+                        profile.clone(),
+                    ));
                 }
             }
         }
@@ -172,6 +205,15 @@ impl Configuration {
             }
             entry.desktop_scale = Some(scale);
         }
+        if let Some(profile) = &change.color_profile {
+            if entry.color_profile.as_ref() != Some(profile) {
+                if !offers_profile(display, profile) {
+                    return Err(Invalid::UnsupportedProfile(id.clone(), profile.clone()));
+                }
+                unavailable(Setting::ColorProfile)?;
+            }
+            entry.color_profile = Some(profile.clone());
+        }
         Ok(next)
     }
 }
@@ -182,6 +224,13 @@ fn offers(display: &Display, scale: f64) -> bool {
         .desktop_scale
         .as_ref()
         .is_some_and(|s| s.offered.iter().any(|o| (o - scale).abs() < 1e-6))
+}
+
+fn offers_profile(display: &Display, id: &str) -> bool {
+    display
+        .color_profiles
+        .as_ref()
+        .is_some_and(|p| p.get(id).is_some())
 }
 
 #[cfg(test)]
@@ -214,6 +263,7 @@ mod tests {
                 mode(1920, 1080, 2, 60.0),
             ],
             desktop_scale: None,
+            color_profiles: None,
         }
     }
 
@@ -231,6 +281,7 @@ mod tests {
             mode,
             rotation,
             desktop_scale: None,
+            color_profile: None,
         }
     }
 
@@ -240,6 +291,17 @@ mod tests {
         assert_eq!(config.displays.len(), 1);
         assert_eq!(config.displays[0].mode, mode(1920, 1080, 1, 60.0));
         config.validate(&[display()]).unwrap();
+    }
+
+    #[test]
+    fn retain_connected_drops_unplugged_displays() {
+        let mut other = display();
+        other.id = DisplayId::new("test", "b");
+        let mut config = Configuration::from_displays(&[display(), other.clone()]).unwrap();
+        let gone = config.retain_connected(&[other]);
+        assert_eq!(gone, vec![DisplayId::new("test", "a")]);
+        assert_eq!(config.displays.len(), 1);
+        assert_eq!(config.displays[0].id, DisplayId::new("test", "b"));
     }
 
     #[test]
@@ -323,6 +385,7 @@ mod tests {
             mode: mode(1920, 1080, 1, 60.0),
             rotation: Rotation::Deg0,
             desktop_scale: None,
+            color_profile: None,
         };
         let config = Configuration {
             displays: vec![stranger],
@@ -384,6 +447,80 @@ mod tests {
         assert!(matches!(
             config.with_change(&change, &d, &all_supported()),
             Err(Invalid::UnsupportedScale(..))
+        ));
+    }
+
+    fn with_profiles() -> Display {
+        let profile = |id: &str| crate::ColorProfile {
+            id: id.into(),
+            name: id.trim_end_matches(".icm").into(),
+        };
+        let mut d = display();
+        d.color_profiles = Some(crate::ColorProfiles {
+            current: "sRGB.icm".into(),
+            offered: vec![profile("sRGB.icm"), profile("Calibrated.icm")],
+        });
+        d
+    }
+
+    #[test]
+    fn color_profile_is_validated() {
+        let d = with_profiles();
+        let config = Configuration::from_displays(std::slice::from_ref(&d)).unwrap();
+        assert_eq!(
+            config.displays[0].color_profile.as_deref(),
+            Some("sRGB.icm")
+        );
+        let profile = |p: &str| Change {
+            color_profile: Some(p.into()),
+            ..change(None, None)
+        };
+
+        let next = config
+            .with_change(&profile("Calibrated.icm"), &d, &all_supported())
+            .unwrap();
+        assert_eq!(
+            next.displays[0].color_profile.as_deref(),
+            Some("Calibrated.icm")
+        );
+        next.validate(std::slice::from_ref(&d)).unwrap();
+
+        assert_eq!(
+            config.with_change(&profile("Missing.icm"), &d, &all_supported()),
+            Err(Invalid::UnsupportedProfile(
+                d.id.clone(),
+                "Missing.icm".into()
+            ))
+        );
+        let mut caps = all_supported();
+        caps.set(Setting::ColorProfile, Support::Unavailable);
+        assert_eq!(
+            config.with_change(&profile("Calibrated.icm"), &d, &caps),
+            Err(Invalid::Unavailable(d.id.clone(), Setting::ColorProfile))
+        );
+        // Asking for the profile in use is not a change.
+        config.with_change(&profile("sRGB.icm"), &d, &caps).unwrap();
+
+        let mut bad = config.clone();
+        bad.displays[0].color_profile = Some("Missing.icm".into());
+        assert!(matches!(
+            bad.validate(&[d]),
+            Err(Invalid::UnsupportedProfile(..))
+        ));
+    }
+
+    #[test]
+    fn profile_on_a_display_without_profiles_is_rejected() {
+        let d = display();
+        let config = Configuration::from_displays(std::slice::from_ref(&d)).unwrap();
+        assert_eq!(config.displays[0].color_profile, None);
+        let change = Change {
+            color_profile: Some("sRGB.icm".into()),
+            ..change(None, None)
+        };
+        assert!(matches!(
+            config.with_change(&change, &d, &all_supported()),
+            Err(Invalid::UnsupportedProfile(..))
         ));
     }
 
