@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Deck
+GenericName=Display Settings
+Comment=Change resolution, refresh rate, scale, rotation and colour profile
+Exec=deck-app
+Icon=deck
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=display;monitor;resolution;refresh;rotation;scale;colour;color;
+StartupWMClass=deck-app

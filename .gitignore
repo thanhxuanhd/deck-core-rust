@@ -29,3 +29,4 @@ Thumbs.db
 Desktop.ini
 
 # Cargo.lock is intentionally committed: this is an application.
+/dist/

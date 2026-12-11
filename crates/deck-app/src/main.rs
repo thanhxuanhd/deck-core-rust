@@ -1,6 +1,10 @@
 //! Display settings window. Uses this OS's backend, or fake displays with
 //! `--mock` or where no backend exists yet.
 
+// Release builds open no console window next to the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod icon;
 mod model;
 mod tray;
 mod ui;
@@ -78,7 +82,15 @@ impl eframe::App for DeckApp {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 360.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([640.0, 360.0])
+            .with_icon(egui::IconData {
+                rgba: icon::rgba(64),
+                width: 64,
+                height: 64,
+            })
+            // Matches the desktop entry, so Linux docks show the right icon.
+            .with_app_id("deck-app"),
         ..Default::default()
     };
     let mock = std::env::args().skip(1).any(|a| a == "--mock");

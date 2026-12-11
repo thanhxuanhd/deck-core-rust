@@ -67,11 +67,11 @@ Each task should be one pull request.
 
 | ID | Task | Size | Needs | Done when |
 |---|---|---|---|---|
-| L0 | Choose the first desktop (GNOME Wayland is assumed below) | S | - | Decision recorded |
+| L0 | Choose the first desktop: **GNOME on Wayland** (decided 2026-12-11) | S | - | Decision recorded |
 | L1 | List displays and modes over Mutter D-Bus | M | C4, L0 | Matches GNOME Settings |
 | L2 | Resolution, refresh rate, scale, rotation | L | L1, C6 | Safe apply works |
 | L3 | Color profile through colord | M | L1 | List and switch |
-| L4 | Next backend: X11 or KDE | L | L2 | Same checks pass |
+| L4 | Next backend: **X11 (RandR)** (chosen 2026-12-11; KDE Wayland later) | L | L2 | Same checks pass |
 
 ## Phase 2: Release
 
@@ -99,7 +99,7 @@ Each task should be one pull request.
 - F2 and L0 can start right away alongside F1; M1 and M3 follow F1.
 - Each backend owner needs real hardware; CI cannot test monitor changes.
 
-## Status (2026-12-08)
+## Status (2026-12-11)
 
 - [ ] F1: waiting for a run on a real Mac.
 - [ ] F2: workflow written (`.github/workflows/ci.yml`) and the repository has a remote, but `main` has not been pushed since the first commit, so CI has not run on C, U or W work yet.
@@ -154,4 +154,43 @@ Each task should be one pull request.
   - With a tray, closing the window hides it; Quit exits. Model ticks moved to `App::logic`, which eframe 0.38 also calls while the window is hidden, so the revert countdown and display checks go on in the tray.
   - Fixed while here: quitting with a change awaiting an answer now reverts it (`on_exit`). Before, closing the window during the countdown left the change applied.
   - Still to check on Windows: icon and menu appear, restoring from the tray, hide on close and reopen, Quit. Then on a Mac.
-- Next: M1-M5 need a Mac (then U4). L0 needs a decision. R3 needs a Mac; R4 needs L2.
+- [x] L0: GNOME on Wayland first (decided 2026-12-11). Reasons: the most used Linux desktop, and Mutter offers one documented D-Bus interface (`org.gnome.Mutter.DisplayConfig`) that covers resolution, refresh rate, per-display scale and rotation, with a "verify" step like Windows' `CDS_TEST`. KDE (KScreen) or X11 (RandR) is L4. The backend lives in the `deck-platform-linux` crate the ADR names, so L4 adds a module next to it.
+- [~] L1: done against a fake Mutter; not yet run on a real GNOME session (none here: WSLg is not GNOME). `GnomeBackend` reads `GetCurrentState` over the session bus with `zbus` 5 (already in the lockfile through eframe).
+  - Each connected, enabled monitor is a display. A monitor that is turned off is not listed, since it has no current mode. Name: Mutter's `display-name` (what GNOME Settings shows), else vendor and product, else the connector. Main display: the primary logical monitor. Physical size from `width-mm` / `height-mm`.
+  - ID: `gnome:<vendor>:<product>:<serial>`, as GNOME itself recognises a monitor, so it survives changing ports. The connector is added only when two monitors would share an ID (same model, or no serial).
+  - Modes: Mutter's modes are physical pixels and unrotated, which is what the core expects. Interlaced and variable-refresh (VRR) copies are left out, except the current mode. Scale is a separate `DesktopScale` (like Windows): the logical monitor's scale, offered from the current mode's `supported-scales`, recommended from its `preferred-scale`.
+  - `fingerprint` is Mutter's configuration serial, which it raises on every change, hot-plug included.
+  - If Mutter does not answer, the CLI says so and suggests `--mock`; `deck-app` falls back to fake displays and shows why.
+- [~] L2: done against a fake Mutter; not yet run on real GNOME. `apply` sends the whole layout to `ApplyMonitorsConfig`, first with method *verify* (nothing changes if Mutter refuses, and its reason is shown), then *temporary*.
+  - Mutter turns off any monitor left out, so every logical monitor is always sent, with the current settings for displays the configuration does not name. Underscanning and colour mode are passed back unchanged, and so is the layout mode where Mutter lets it change.
+  - Neighbours move when a display changes size (`mutter::relayout`): what lies wholly to its right moves by its change in width, what lies wholly below by its change in height, then the layout starts at 0, 0 again. Rows and columns stay joined; an unusual layout may still be refused by verify.
+  - Rotation is the transform modulo 4; a flipped transform stays flipped. Mirrored displays share one logical monitor, so a change that gives them different rotations or scales is refused with a message. A scale the new mode does not offer is refused before anything is sent. With `global-scale-required` (Mutter on X11) the scale is not offered.
+  - Tests: the conversion and planning logic run on every OS. On Linux, a fake Mutter served over a peer-to-peer D-Bus connection checks the real message types: reading, verify then apply, a refused verify, and safe apply's revert.
+  - **Kept changes are not saved yet.** *Temporary* is lost at logout and may be replaced when a monitor is plugged in. Mutter's *persistent* method saves to `monitors.xml`, but GNOME Shell then shows its own "Keep changes?" dialog with its own timer, which would compete with deck's. Options: call *persistent* once the user keeps the change (a second dialog, but only GNOME's own) through a new optional trait call made by `PendingApply::keep`; or write `monitors.xml` ourselves (unsupported). Decide after trying on real GNOME.
+  - Still to check on real GNOME: names and IDs match GNOME Settings; which way transform 1 turns compared with the core's clockwise `Deg90` (Mutter says only "90°"); a scale change moves the neighbour correctly; verify errors read well; the fingerprint changes on hot-plug.
+- [~] L3: done against a fake colord; not yet run on real GNOME. Colour profiles come from colord on the system bus (`org.freedesktop.ColorManager`), the service GNOME Settings' Colour panel uses; GNOME's settings daemon loads a device's default profile into the display.
+  - A Mutter monitor is matched to colord's display device by the connector GNOME records in the device's metadata (`XRANDR_name`, the same key on Wayland), else by a serial only one device has.
+  - Same model as W4 (`colord.rs`, tested on every OS): the profile ID is colord's `ProfileId`, the name its title, else the file name. Offered: `none` first, then the device's profiles (the first is the one in use), then installed display profiles. Choosing an associated profile calls `MakeProfileDefault`; an installed one is added (`AddProfile`, relation "hard") and then made default; `none` removes every association, so a change from `none` reverts exactly. Going from one associated profile to an added one and back leaves the added one associated but not in use, as on Windows.
+  - `apply` no longer calls Mutter when the layout would not change, so a profile change alone (or reverting one) causes no mode set.
+  - If the system bus or colord does not answer, the setting is just unavailable; the rest works.
+  - Tests: the fake colord, served over a peer-to-peer connection like the fake Mutter, checks reading, matching by serial, and switching to an installed profile and back through safe apply.
+  - Still to check on real GNOME: devices match (metadata key, serials); whether polkit lets an active session change a device without a password prompt (deck does not ask for interactive authorisation yet); that GNOME Settings shows the change and the display really changes.
+- [~] L4: X11 through RandR 1.3+, done against plain data; reading checked on WSLg's Xwayland, changing not yet run on a real X11 desktop. Chosen over KDE because it covers every X11 desktop (Xfce, Cinnamon, MATE, KDE on X11, i3...) with one documented API, and Xwayland here lets reading be checked. KDE on Wayland (KScreen's Wayland protocols) stays for later.
+  - `deck-backends` tries GNOME first (Mutter answers on X11 too, with per-display scale where it can), then `X11Backend` if `$DISPLAY` is set. `x11rb` 0.13 (already in the lockfile through winit), pure-Rust connection.
+  - Plain Rust in `randr.rs`, tested on every OS; `x11.rs` only reads and sends. Each connected output shown by a CRTC is a display. Name: the EDID monitor name, else the connector. ID: `x11:<vendor>:<product>:<serial>` from the EDID (`edid.rs`), the connector added when two would share one or there is no serial; with no EDID, `x11:<connector>`. Main display: the RandR primary, else the one at the top left.
+  - Modes: the output's mode list, preferred first; interlaced and double-scan modes left out except the current one; repeats (same size and rate, other timings) shown once, keeping the current timings when they match. Refresh is worked out from the timings, as `xrandr` does. RandR turns counter-clockwise, so the core's 90° is RandR's 270°; reflection bits are kept.
+  - Scale is not offered: X11 has one DPI for the whole screen. Rotation only where the CRTC supports all four turns.
+  - `apply`: `State::steps` plans every request (tested): neighbours move as on GNOME (`layout::relayout`, now shared), CRTCs whose old place would not fit the new screen are turned off first, then `RRSetScreenSize` (DPI kept), then each changed CRTC. Sent with the server grabbed. A layout larger than the server allows, a rotation the CRTC lacks, or mirrored outputs given different settings are refused before anything is sent.
+  - Colour profiles through colord as on GNOME (`colord_bus::Profiles`, now shared by both backends); X11 is where colord's `XRANDR_name` comes from.
+  - `fingerprint`: a hash of the screen resources' two timestamps, one round trip that does not probe hardware.
+  - Xwayland (another Wayland desktop, or WSLg here): displays are listed but nothing is offered and `apply` refuses. On WSLg `deck-cli list` shows the two RDP outputs, read-only.
+  - Still to check on a real X11 desktop: names and IDs; that 90° turns clockwise; a resolution change moving the neighbour; keep, revert and timeout; hot-plug changing the fingerprint; colord matching.
+- [~] R4: packages build; the Linux packages and the Windows zip are checked, the MSI is written but not yet built. All binaries are cross-built with cargo-zigbuild, as in development, so one path is tested.
+  - `packaging/build-linux.sh`: `deck_<version>_amd64.deb` and `deck-<version>-x86_64-linux.tar.gz` (`bin/`, `share/`), with a desktop entry (`deck-app.desktop`) and an SVG icon. Built against glibc 2.31, so it runs on Debian 11, Ubuntu 20.04 and later (the binary needs `GLIBC_2.30` at most). The display libraries are opened at run time, so the `.deb` names them: `libxkbcommon0`, `libegl1`, Wayland or X11, and `colord` recommended. The maintainer address is a placeholder (`deck@example.invalid`).
+  - `packaging/build-windows.sh`: `deck-<version>-x86_64-windows.zip` (portable), and with `--msi` a per-user MSI from `packaging/windows/deck.wxs` (WiX 4+): `%LOCALAPPDATA%\Programs\Deck`, Start menu shortcut, the folder on the user's PATH for `deck-cli`, no administrator rights; upgrades replace older versions (fixed UpgradeCode); saved layouts are kept on uninstall.
+  - The icon is drawn in code (`deck-app/src/icon.rs`) and shared by the window, the tray and the installer's `.ico` (`cargo run -p deck-app --example write_ico`); the SVG draws the same shapes. The window now has the icon and the app ID `deck-app`, matching the desktop entry.
+  - Windows release builds of `deck-app` no longer open a console window. Release binaries are stripped.
+  - `.github/workflows/release.yml`: on a `v*` tag, builds everything on Ubuntu, the MSI on a Windows runner (`dotnet tool install wix`), and attaches all of it to a draft release. Not run yet (F2: nothing is pushed).
+  - Checked: `.deb` contents and control file; binaries unpacked from it run (`deck-cli` lists displays, `deck-app` opens under WSLg); the zipped `deck-cli.exe` lists the real monitors; `deck-app.exe` is a GUI-subsystem program.
+  - Still to check: build and install the MSI on Windows (shortcut, PATH, uninstall, upgrade); install the `.deb` with `apt` on a clean Debian 11 or Ubuntu; the `.exe` files carry no embedded icon yet (needs a resource compiler), so Explorer shows the default icon for the file itself; the installers are unsigned, so SmartScreen will warn.
+- Next: M1-M5 need a Mac (then U4). R3 needs a Mac. L1-L4 need a GNOME machine and an X11 desktop to check. R2 could add a Linux tray for X11 desktops, which show tray icons.

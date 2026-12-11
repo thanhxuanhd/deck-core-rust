@@ -26,7 +26,7 @@ crates/
   deck-platform/          DisplayBackend trait
   deck-platform-macos/    Core Graphics / ColorSync
   deck-platform-windows/  windows crate (DisplayConfig, GDI)
-  deck-platform-linux/    x11rb, zbus, wayland-client, colord (planned)
+  deck-platform-linux/    GNOME over Mutter's D-Bus API (zbus), other X11 desktops over RandR (x11rb), colord
   deck-cli/               list / modes now, set later
   deck-app/               display picker and settings window (egui)
 ```
@@ -63,9 +63,9 @@ trait DisplayBackend {
 
 | Setting | macOS | Windows | Linux |
 |---|---|---|---|
-| Resolution, refresh rate | Public Core Graphics | Public (SetDisplayConfig, ChangeDisplaySettingsEx) | X11 RandR; Wayland per desktop |
-| Scale | Choose among HiDPI modes | Undocumented DisplayConfig calls | Per desktop; X11 support is limited |
-| Rotation | Private API | Public | RandR; Wayland per desktop |
+| Resolution, refresh rate | Public Core Graphics | Public (SetDisplayConfig, ChangeDisplaySettingsEx) | GNOME: Mutter DisplayConfig D-Bus; other X11: RandR; other Wayland desktops each their own |
+| Scale | Choose among HiDPI modes | Undocumented DisplayConfig calls | GNOME: per logical monitor (Mutter); not offered on other X11 desktops (one DPI per screen) |
+| Rotation | Private API | Public | GNOME: Mutter transform; RandR |
 | Color profile | ColorSync | Windows color system APIs | colord; varies by desktop |
 | Extra HiDPI modes (virtual display) | Private API | Out of scope (driver) | Out of scope |
 
@@ -74,7 +74,8 @@ trait DisplayBackend {
 - Easier: adding settings or an OS without touching the UI.
 - Harder: testing needs real hardware; unofficial APIs can break on OS updates.
 - Private macOS APIs rule out the Mac App Store.
-- Revisit: UI toolkit after v1; which Linux desktops to support.
+- Revisit: UI toolkit after v1; which Linux desktops follow GNOME (chosen first
+  in L0) and X11 through RandR (L4), see docs/plan.md.
 
 ## Action items (macOS first)
 

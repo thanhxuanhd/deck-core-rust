@@ -1,8 +1,9 @@
 //! Tray menu (R2): restore a saved layout without opening the window.
 //!
 //! [`items`] decides what the menu shows and is tested on every OS. The
-//! icon itself ([`Tray`]) exists on Windows and macOS; on Linux it needs
-//! GTK and comes with the Linux backend.
+//! icon itself ([`Tray`]) exists on Windows and macOS. On Linux it needs
+//! GTK and AppIndicator, and GNOME (the first Linux desktop, L0) shows no
+//! tray icons without an extension, so there is none yet.
 
 use crate::model::Model;
 
@@ -209,28 +210,9 @@ mod os {
         }
     }
 
-    /// A small monitor: a light frame around a blue screen, on a stand.
     fn icon() -> Result<Icon, String> {
         const SIZE: u32 = 32;
-        let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let frame = (2..30).contains(&x) && (4..23).contains(&y);
-                let screen = (4..28).contains(&x) && (6..21).contains(&y);
-                let stand = ((14..18).contains(&x) && (23..27).contains(&y))
-                    || ((9..23).contains(&x) && (27..29).contains(&y));
-                let colour = if screen {
-                    [0x3b, 0x82, 0xf6, 0xff]
-                } else if frame || stand {
-                    [0xe5, 0xe7, 0xeb, 0xff]
-                } else {
-                    [0, 0, 0, 0]
-                };
-                let at = ((y * SIZE + x) * 4) as usize;
-                rgba[at..at + 4].copy_from_slice(&colour);
-            }
-        }
-        Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| e.to_string())
+        Icon::from_rgba(crate::icon::rgba(SIZE), SIZE, SIZE).map_err(|e| e.to_string())
     }
 }
 

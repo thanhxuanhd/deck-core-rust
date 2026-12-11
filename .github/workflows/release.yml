@@ -1,0 +1,77 @@
+name: Release
+
+# Builds the Linux and Windows packages (R4). On a v* tag they are attached
+# to a draft GitHub release; run by hand, they are only kept as artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Every binary is cross-built here with cargo-zigbuild, as on a developer
+  # machine: Linux against glibc 2.31, Windows with the GNU target.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: python3 -m pip install --user ziglang cargo-zigbuild
+      - run: packaging/build-linux.sh
+      - run: packaging/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-files
+          path: dist/windows/
+
+  # WiX runs only on Windows; it packs the files built above.
+  msi:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-files
+          path: dist/windows
+      - run: dotnet tool install --global wix --version "6.*"
+      - shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          wix build packaging/windows/deck.wxs -arch x64 \
+            -d "Version=$version" -d "BinDir=dist/windows" \
+            -o "dist/deck-$version-x64.msi"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msi
+          path: dist/*.msi
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, msi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: msi
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --draft --generate-notes dist/*

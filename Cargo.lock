@@ -791,6 +791,7 @@ name = "deck-backends"
 version = "0.1.0"
 dependencies = [
  "deck-platform",
+ "deck-platform-linux",
  "deck-platform-macos",
  "deck-platform-windows",
 ]
@@ -823,6 +824,17 @@ name = "deck-platform"
 version = "0.1.0"
 dependencies = [
  "deck-core",
+]
+
+[[package]]
+name = "deck-platform-linux"
+version = "0.1.0"
+dependencies = [
+ "deck-core",
+ "deck-platform",
+ "serde",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -3939,6 +3951,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

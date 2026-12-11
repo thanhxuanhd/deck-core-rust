@@ -2,8 +2,10 @@
 
 Cross-platform display settings manager. See `docs/adr/` for the design.
 
-Current state: listing on macOS and Windows; on Windows, resolution, refresh
-rate and rotation can also be changed, with auto-revert. The core contract (stable IDs,
+Current state: listing on macOS, Windows and Linux (GNOME through Mutter,
+other X11 desktops through RandR); on Windows and Linux, resolution, refresh
+rate, rotation, scale and colour profile can also be changed where the OS
+allows, with auto-revert. Linux changes are tested against fake services only. The core contract (stable IDs,
 capabilities, validated configurations, safe apply with auto-revert) runs
 against a mock backend on any OS.
 
@@ -27,4 +29,16 @@ rustup target add x86_64-pc-windows-gnu
 cargo install cargo-zigbuild    # also needs `zig` on PATH
 cargo zigbuild -p deck-cli --target x86_64-pc-windows-gnu
 ./target/x86_64-pc-windows-gnu/debug/deck-cli.exe modes
+```
+
+## Packages
+
+`packaging/` builds the release packages into `dist/` (also run by
+`.github/workflows/release.yml` on a `v*` tag). Both scripts need
+cargo-zigbuild and `zig`, as above.
+
+```sh
+packaging/build-linux.sh          # .deb and .tar.gz, built against glibc 2.31
+packaging/build-windows.sh        # portable .zip of deck-app.exe and deck-cli.exe
+packaging/build-windows.sh --msi  # also the per-user MSI; needs WiX 4+ (`wix`)
 ```

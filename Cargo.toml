@@ -6,3 +6,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+# Smaller release binaries for the packages (R4); debug builds keep symbols.
+[profile.release]
+strip = "symbols"

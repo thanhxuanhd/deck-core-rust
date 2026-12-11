@@ -1,0 +1,18 @@
+[package]
+name = "deck-platform-linux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+deck-platform = { path = "../deck-platform" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+serde = "1"
+x11rb = { version = "0.13", features = ["randr"] }
+zbus = "5.19"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Tests serve a fake Mutter over a peer-to-peer connection, no bus needed.
+zbus = { version = "5.19", features = ["p2p"] }

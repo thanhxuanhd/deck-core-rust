@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Deck's Windows installer (WiX 4 or later). Built by packaging/build-windows.sh:
+    wix build deck.wxs -arch x64 -d Version=0.1.0 -d BinDir=<folder with the .exe files and deck.ico> -o deck.msi
+
+  Per user: no administrator rights needed. Installs into
+  %LOCALAPPDATA%\Programs\Deck, adds a Start menu shortcut and puts the folder
+  on the user's PATH so deck-cli works in a terminal. Uninstall from
+  Settings > Apps; saved layouts in %APPDATA%\deck are kept.
+
+  Never change the UpgradeCode: it is how a newer version finds and replaces
+  an older one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Deck"
+           Manufacturer="Deck developers"
+           Version="$(var.Version)"
+           UpgradeCode="244B183D-8C19-4F5A-ADA5-BEED74B06B3E"
+           Scope="perUser"
+           Compressed="yes">
+    <SummaryInformation Description="Deck display settings" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Deck is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="deck.ico" SourceFile="$(var.BinDir)\deck.ico" />
+    <Property Id="ARPPRODUCTICON" Value="deck.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Per-user installs redirect this to %LOCALAPPDATA%\Programs. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Deck" />
+    </StandardDirectory>
+
+    <!-- Files in a user's profile need a per-user registry value as key path. -->
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component Id="App">
+        <File Id="DeckApp" Source="$(var.BinDir)\deck-app.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Deck" Name="App" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      </Component>
+      <Component Id="Cli">
+        <File Id="DeckCli" Source="$(var.BinDir)\deck-cli.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Deck" Name="Cli" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
+                     Action="set" System="no" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="DeckShortcut" Name="Deck" Description="Display settings"
+                  Target="[INSTALLFOLDER]deck-app.exe" WorkingDirectory="INSTALLFOLDER"
+                  Icon="deck.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Deck" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Deck">
+      <ComponentGroupRef Id="Program" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
